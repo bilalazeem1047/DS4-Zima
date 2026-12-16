@@ -358,6 +358,7 @@ mod winpipe {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    #[cfg(unix)]
     use std::os::unix::net::UnixStream;
 
     #[test]
@@ -417,6 +418,7 @@ mod tests {
         assert!(r.is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn session_handshake_and_requests_over_a_socket() {
         let (client, server) = UnixStream::pair().unwrap();
@@ -452,6 +454,7 @@ mod tests {
         assert!(matches!(t.join().unwrap(), SessionEnd::Closed));
     }
 
+    #[cfg(unix)]
     #[test]
     fn busy_reply_is_a_failure() {
         let (client, server) = UnixStream::pair().unwrap();
