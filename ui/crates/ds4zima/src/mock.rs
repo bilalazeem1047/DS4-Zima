@@ -24,7 +24,7 @@ pub struct MockCore {
 }
 
 fn xml_for(name: &str) -> String {
-    format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<DS4Windows>\n  <ProfileName>{name}</ProfileName>\n</DS4Windows>\n")
+    crate::mock_profiles::xml_for(name)
 }
 
 fn controller(index: u32, name: &str, kind: Kind, conn: Conn, battery: u8, charging: bool, slot: Option<u32>, ty: OutputType) -> Controller {
@@ -498,7 +498,7 @@ mod tests {
         assert!(is_ok(&m.handle(4, &Req::ProfileRename { name: "Copy".into(), new_name: "Renamed".into() })[0], 4));
         assert!(m.has_profile("Renamed") && !m.has_profile("Copy"));
         let got = m.handle(5, &Req::ProfileGet { name: "Renamed".into() });
-        assert!(matches!(&got[0], Event::Ok { rest, .. } if rest["xml"].as_str().is_some_and(|x| x.contains("<DS4Windows>"))));
+        assert!(matches!(&got[0], Event::Ok { rest, .. } if rest["xml"].as_str().is_some_and(|x| x.contains("<DS4Windows "))));
         m.handle(6, &Req::SetProfile { index: 0, profile: "Renamed".into() });
         assert!(is_ok(&m.handle(7, &Req::ProfileDelete { name: "Renamed".into() })[0], 7));
         assert_eq!(m.controllers[0].profile, "Default");

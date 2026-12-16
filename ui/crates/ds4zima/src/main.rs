@@ -1,11 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod controls;
 mod core;
 mod mock;
+mod mock_profiles;
 mod model;
 mod pages;
 mod profile_name;
+mod profile_xml;
 mod protocol;
 
 use eframe::egui;

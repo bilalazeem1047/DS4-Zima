@@ -1,3 +1,4 @@
+pub(crate) mod editor;
 mod controllers;
 mod input_strip;
 mod log;

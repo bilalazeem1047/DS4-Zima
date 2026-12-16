@@ -41,6 +41,10 @@ impl Page {
 pub enum Pending {
     /// `profile.get` for an export: write the xml here.
     ExportTo(PathBuf),
+    /// `profile.get` for the editor.
+    EditorGet(String),
+    /// `profile.put` from the editor; the document is what was sent.
+    EditorPut(String, crate::profile_xml::ProfileDoc),
 }
 
 /// Messages from file dialogs (they run on their own threads).
@@ -67,6 +71,8 @@ pub struct App {
     pub expanded: HashSet<u32>,
     pub subscribed: HashSet<u32>,
     pub pending: HashMap<u32, Pending>,
+    pub editor: Option<crate::pages::editor::Editor>,
+    pub start_section: Option<crate::pages::editor::Section>,
     pub ui_tx: Sender<UiMsg>,
     ui_rx: Receiver<UiMsg>,
     pub modal: Option<Modal>,
@@ -91,7 +97,15 @@ impl App {
         apply(ctx, current_accent(pick));
         let core = crate::core::spawn(ctx, mock);
         let (ui_tx, ui_rx) = channel();
+        let mut start_section = None;
         let page = match start_page {
+            // `--page=edit:Platformer:sticks` opens the editor on a section
+            Some(p) if p.starts_with("edit:") => {
+                let mut it = p["edit:".len()..].splitn(2, ':');
+                let name = it.next().unwrap_or("Default").to_owned();
+                start_section = it.next().and_then(crate::pages::editor::Section::from_name);
+                Page::ProfileEdit(name)
+            }
             Some("profiles") => Page::Profiles,
             Some("slots") => Page::Slots,
             Some("auto") => Page::Auto,
@@ -109,6 +123,8 @@ impl App {
             expanded: if expand { (0..8).collect() } else { HashSet::new() },
             subscribed: HashSet::new(),
             pending: HashMap::new(),
+            editor: None,
+            start_section,
             ui_tx,
             ui_rx,
             modal: None,
@@ -154,18 +170,28 @@ impl App {
                     if let Some(list) = rest.get("profiles").and_then(|p| p.as_array()) {
                         self.model.profiles = list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
                     }
-                    if let Some(Pending::ExportTo(path)) = self.pending.remove(&id) {
-                        match rest.get("xml").and_then(|x| x.as_str()) {
+                    match self.pending.remove(&id) {
+                        Some(Pending::ExportTo(path)) => match rest.get("xml").and_then(|x| x.as_str()) {
                             Some(xml) => match std::fs::write(&path, xml) {
                                 Ok(()) => self.say(ctx, "Profile exported", false),
                                 Err(e) => self.say(ctx, format!("Could not write the file: {e}"), true),
                             },
                             None => self.say(ctx, "The core sent no profile data", true),
-                        }
+                        },
+                        Some(Pending::EditorGet(name)) => match rest.get("xml").and_then(|x| x.as_str()) {
+                            Some(xml) => self.editor_loaded(&name, xml),
+                            None => self.editor_failed(&name, "The core sent no profile data", false),
+                        },
+                        Some(Pending::EditorPut(name, doc)) => self.editor_saved(ctx, &name, doc),
+                        None => {}
                     }
                 }
                 CoreEvent::Msg(Event::Err { id, msg, .. }) => {
-                    self.pending.remove(&id);
+                    match self.pending.remove(&id) {
+                        Some(Pending::EditorGet(name)) => self.editor_failed(&name, &msg, false),
+                        Some(Pending::EditorPut(name, _)) => self.editor_failed(&name, &msg, true),
+                        _ => {}
+                    }
                     self.say(ctx, msg, true);
                 }
                 CoreEvent::Msg(ev) => self.model.apply(&ev),
@@ -203,6 +229,8 @@ impl App {
         let want: HashSet<u32> = if self.page == Page::Controllers && self.model.is_connected() {
             let alive: HashSet<u32> = self.model.controllers.iter().map(|c| c.index).collect();
             self.expanded.iter().copied().filter(|i| alive.contains(i)).collect()
+        } else if self.model.is_connected() && self.editor.as_ref().is_some_and(|e| e.wants_live_input()) {
+            self.editing_controller().into_iter().collect()
         } else {
             HashSet::new()
         };
@@ -236,7 +264,7 @@ impl App {
                     for (page, icon, label) in Page::NAV {
                         let selected = self.page.nav_home() == page;
                         if sidebar_item(ui, icon, label, selected).clicked() && !selected {
-                            self.page = page;
+                            self.request_page(page);
                         }
                     }
                 });
@@ -338,20 +366,6 @@ impl App {
         });
     }
 
-    fn page_profile_edit(&mut self, ui: &mut Ui, name: &str) {
-        if pill_button(ui, "Back to profiles").clicked() {
-            self.page = Page::Profiles;
-        }
-        ui.add_space(16.0);
-        page_title(ui, name);
-        ui.add_space(24.0);
-        card(ui, |ui| {
-            ui.label(RichText::new("The profile editor").size(TEXT_TITLE).color(Color32::WHITE));
-            ui.add_space(4.0);
-            ui.label(secondary("The editor arrives in the next phase. Until then profiles can be created, copied, renamed, imported and exported."));
-        });
-    }
-
     fn toast_layer(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         if let Some((text, err, until)) = &self.toast {
@@ -373,6 +387,7 @@ impl App {
         self.keeper.track(&ctx);
         let now = ctx.input(|i| i.time);
         self.keeper.flush(&self.data_dir, Some(now));
+        self.sync_editor();
         self.sync_subscriptions();
         ui.painter().rect_filled(ui.max_rect(), 0.0, CHROME);
         self.sidebar(ui);
