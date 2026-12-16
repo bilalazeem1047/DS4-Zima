@@ -42,6 +42,7 @@ using System.Windows.Threading;
 using DS4WinWPF.DS4Forms.ViewModels;
 using DS4Windows;
 using DS4WinWPF.DS4Control;
+using DS4WinWPF.DS4Control.Zima;
 using DS4WinWPF.Translations;
 using DS4Windows.Switch2;
 using H.NotifyIcon.Core;
@@ -2416,13 +2417,10 @@ Suspend support not enabled.", true);
             source.AddHook(WndProc);
         }
 
-        private bool inHotPlug = false;
-        private int hotplugCounter = 0;
-        private readonly object hotplugCounterLock = new object();
-        private readonly object hotplugRecoveryLock = new object();
-        private CancellationTokenSource hotplugRecoveryCancellation;
+        private HotplugCoordinator hotplug;
+        private HotplugCoordinator Hotplug =>
+            hotplug ??= new HotplugCoordinator(() => Program.rootHub);
         public const int WM_COPYDATA = 0x004A;
-        private const int HOTPLUG_CHECK_DELAY = 2000;
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam,
             IntPtr lParam, ref bool handled)
@@ -2432,20 +2430,7 @@ Suspend support not enabled.", true);
             {
                 case Util.WM_DEVICECHANGE:
                 {
-                    if (Global.runHotPlug)
-                    {
-                        Int32 Type = wParam.ToInt32();
-                        bool hasManagedController = HasManagedInputController();
-                        if (HotplugRecoveryPolicy.ShouldQueueForDeviceChange(Type,
-                            hasManagedController))
-                        {
-                            QueueHotplugScan(queueBehindActiveScan: true);
-                            if (!hasManagedController)
-                            {
-                                StartBoundedHotplugRecovery();
-                            }
-                        }
-                    }
+                    Hotplug.HandleDeviceChange(wParam.ToInt32());
                     break;
                 }
                 case WM_COPYDATA:
@@ -2685,199 +2670,17 @@ Suspend support not enabled.", true);
             return IntPtr.Zero;
         }
 
-        private void InnerHotplug2()
-        {
-            bool finishedNormally = false;
-            try
-            {
-                Program.rootHub.UpdateHidHiddenAttributes();
-                while (true)
-                {
-                    lock (hotplugCounterLock)
-                    {
-                        if (hotplugCounter == 0)
-                        {
-                            inHotPlug = false;
-                            finishedNormally = true;
-                            return;
-                        }
+        private bool QueueHotplugScan(bool queueBehindActiveScan) =>
+            Hotplug.QueueHotplugScan(queueBehindActiveScan);
 
-                        // Multiple Windows notifications collapse into one scan.
-                        hotplugCounter = 0;
-                    }
+        private bool HasManagedInputController() =>
+            Hotplug.HasManagedInputController();
 
-                    Thread.Sleep(HOTPLUG_CHECK_DELAY);
-                    if (!Global.runHotPlug || !Program.rootHub.running)
-                    {
-                        lock (hotplugCounterLock)
-                        {
-                            hotplugCounter = 0;
-                            inHotPlug = false;
-                        }
+        private void StartBoundedHotplugRecovery() =>
+            Hotplug.StartBoundedHotplugRecovery();
 
-                        finishedNormally = true;
-                        return;
-                    }
-
-                    Program.rootHub.HotPlug();
-                }
-            }
-            finally
-            {
-                // Never strand future device notifications if enumeration throws.
-                if (!finishedNormally)
-                {
-                    lock (hotplugCounterLock)
-                    {
-                        hotplugCounter = 0;
-                        inHotPlug = false;
-                    }
-                }
-            }
-        }
-
-        private bool QueueHotplugScan(bool queueBehindActiveScan)
-        {
-            bool startWorker = false;
-            lock (hotplugCounterLock)
-            {
-                if (!Global.runHotPlug)
-                {
-                    return false;
-                }
-
-                if (!queueBehindActiveScan && (inHotPlug || hotplugCounter > 0))
-                {
-                    return false;
-                }
-
-                hotplugCounter++;
-                if (!inHotPlug)
-                {
-                    inHotPlug = true;
-                    startWorker = true;
-                }
-            }
-
-            if (startWorker)
-            {
-                Task hotplugTask = Task.Run(InnerHotplug2);
-                // Log exceptions that might occur.
-                Util.LogAssistBackgroundTask(hotplugTask);
-            }
-
-            return true;
-        }
-
-        private static bool HasManagedInputController()
-        {
-            ControlService service = Program.rootHub;
-            if (service?.DS4Controllers == null)
-            {
-                return false;
-            }
-
-            DS4Device[] controllers = service.DS4Controllers;
-            for (int i = 0; i < controllers.Length; i++)
-            {
-                DS4Device controller = Volatile.Read(ref controllers[i]);
-                if (controller != null && !controller.IsRemoving)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private void StartBoundedHotplugRecovery()
-        {
-            if (!Program.rootHub.running || !Global.runHotPlug ||
-                HasManagedInputController())
-            {
-                return;
-            }
-
-            CancellationTokenSource recoveryCancellation;
-            lock (hotplugRecoveryLock)
-            {
-                // Repeated Windows notifications must not extend the bounded window.
-                if (hotplugRecoveryCancellation != null)
-                {
-                    return;
-                }
-
-                recoveryCancellation = new CancellationTokenSource();
-                hotplugRecoveryCancellation = recoveryCancellation;
-            }
-
-            Task recoveryTask = RunBoundedHotplugRecovery(recoveryCancellation);
-            Util.LogAssistBackgroundTask(recoveryTask);
-        }
-
-        private async Task RunBoundedHotplugRecovery(
-            CancellationTokenSource recoveryCancellation)
-        {
-            CancellationToken cancellationToken = recoveryCancellation.Token;
-            try
-            {
-                for (int completedAttempts = 0;
-                    HotplugRecoveryPolicy.ShouldContinueRecovery(
-                        Program.rootHub.running && Global.runHotPlug,
-                        HasManagedInputController(), completedAttempts);
-                    completedAttempts++)
-                {
-                    await Task.Delay(
-                        HotplugRecoveryPolicy.RecoveryIntervalMilliseconds,
-                        cancellationToken).ConfigureAwait(false);
-
-                    if (!HotplugRecoveryPolicy.ShouldContinueRecovery(
-                        Program.rootHub.running && Global.runHotPlug,
-                        HasManagedInputController(), completedAttempts))
-                    {
-                        break;
-                    }
-
-                    // A fallback tick never queues work behind an active native scan.
-                    QueueHotplugScan(queueBehindActiveScan: false);
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-            }
-            finally
-            {
-                lock (hotplugRecoveryLock)
-                {
-                    if (ReferenceEquals(hotplugRecoveryCancellation,
-                        recoveryCancellation))
-                    {
-                        hotplugRecoveryCancellation = null;
-                    }
-                }
-
-                recoveryCancellation.Dispose();
-            }
-        }
-
-        private void CancelBoundedHotplugRecovery()
-        {
-            CancellationTokenSource recoveryCancellation;
-            lock (hotplugRecoveryLock)
-            {
-                recoveryCancellation = hotplugRecoveryCancellation;
-                hotplugRecoveryCancellation = null;
-            }
-
-            try
-            {
-                recoveryCancellation?.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The bounded task completed between the field swap and cancellation.
-            }
-        }
+        private void CancelBoundedHotplugRecovery() =>
+            Hotplug.CancelBoundedHotplugRecovery();
 
         private void HookWindowMessages(HwndSource source)
         {
