@@ -525,7 +525,9 @@ namespace DS4WinWPF
             // broker process and readiness failures use the saved theme.
             if (!StartPortableBroker()) return;
 
-            if (!DS4Windows.PortableLabContext.IsActive && (readAppConfig || firstRun))
+            // DS4 Zima: always mirror the hidden-tray choice so an installed
+            // VIIPER that starts at logon also comes up without a tray icon.
+            if (!DS4Windows.PortableLabContext.IsActive)
             {
                 try { DS4Windows.ViiperTrayPreference.WriteStartupPreference(DS4Windows.Global.ShowViiperTrayIcon); }
                 catch (Exception error) { logger.Warn("Could not sync the VIIPER tray preference: " + error.Message); }

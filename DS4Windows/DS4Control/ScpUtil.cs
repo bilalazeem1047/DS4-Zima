@@ -1985,8 +1985,10 @@ namespace DS4Windows
 
         public static bool ShowViiperTrayIcon
         {
-            get => m_Config.showViiperTrayIcon;
-            set => m_Config.showViiperTrayIcon = value;
+            // DS4 Zima: VIIPER never shows its own tray icon; the Zima UI owns
+            // all status display. The stored value is kept but not honoured.
+            get => false;
+            set => m_Config.showViiperTrayIcon = false;
         }
 
         public static bool PreserveWindowsAudioOutput
@@ -5233,7 +5235,7 @@ namespace DS4Windows
         public double[] outputSlotsColumnWidths = Array.Empty<double>();
         public bool preferWindowsKeyboardMouse;
         public bool suppressViiperSetupPrompt = false;
-        public bool showViiperTrayIcon = true;
+        public bool showViiperTrayIcon = false;
         public bool preserveWindowsAudioOutput = true;
         public bool viiperDebugLogging = false;
         public string preferredViiperPath = string.Empty;

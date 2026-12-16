@@ -259,8 +259,9 @@ public class PortableBrokerContextTests
         {
             Global.ShowViiperTrayIcon = visible;
             Open().Start();
+            // DS4 Zima always hides the VIIPER tray icon, whatever is stored.
             CollectionAssert.Contains(host.StartInfo.ArgumentList.ToArray(),
-                visible ? "--no-tray=false" : "--no-tray=true");
+                "--no-tray=true");
             Global.ShowViiperTrayIcon = !visible;
             Assert.IsTrue(context.InspectOwnedProcess(out bool running, out _));
             Assert.IsTrue(running);
