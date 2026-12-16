@@ -5,6 +5,8 @@ archives, checksums, and build records are available on [Releases](https://githu
 
 ## Unreleased
 
+- Add a generic HID gamepad input device (Device Options > Generic HID gamepads). It reads DirectInput-only USB gamepads through the Windows HID parser, replacing x360ce for the hekate Nyx "Joy-Con as USB gamepad" mode (11EC:A7E1), which has a built-in preset. Other generic joystick/gamepad HID devices can be enabled with **Also use other generic HID gamepads**. Button and axis mappings are stored per VID:PID in `GenericHidMappings.xml` in the DS4Windows data folder.
+
 ## Released
 
 ### [5.0.102](https://github.com/Pav-Osmolski/DS4Windows/releases/tag/5.0.102) - 2026-12-15

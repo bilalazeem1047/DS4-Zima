@@ -21,6 +21,7 @@ namespace DS4WindowsTests
         [DataRow(InputDeviceType.Switch2JoyConRight, "JoyConR")]
         [DataRow(InputDeviceType.Switch2JoyConJoined, "JoyConPair")]
         [DataRow(InputDeviceType.Switch2GameCube, "GameCube")]
+        [DataRow(InputDeviceType.GenericHid, "GenericHid")]
         public void MapsDeviceTypesToKinds(InputDeviceType type, string expected)
         {
             Assert.AreEqual(expected, ZimaProtocol.KindFor(type));

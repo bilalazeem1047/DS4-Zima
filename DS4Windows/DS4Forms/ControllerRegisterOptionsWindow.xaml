@@ -149,6 +149,11 @@
                                   Style="{StaticResource DeviceOptionsToggle}" />
                         <CheckBox Content="{lex:Loc ControllerSupportGameCube}" IsChecked="{Binding EnableGameCube}" ToolTip="{lex:Loc ControllerSupportGameCubeTip}"
                                   Style="{StaticResource DeviceOptionsToggle}" />
+                        <CheckBox Content="{lex:Loc ControllerSupportGenericHid}" IsChecked="{Binding EnableGenericHid}" ToolTip="{lex:Loc ControllerSupportGenericHidTip}"
+                                  Style="{StaticResource DeviceOptionsToggle}" />
+                        <CheckBox Content="{lex:Loc ControllerSupportGenericHidAll}" IsChecked="{Binding GenericHidIncludeAllGamepads}" ToolTip="{lex:Loc ControllerSupportGenericHidAllTip}"
+                                  IsEnabled="{Binding EnableGenericHid}" Margin="20,0,0,0"
+                                  Style="{StaticResource DeviceOptionsToggle}" />
 
                         <Border Height="1" Margin="0,8,0,6" Background="{DynamicResource BorderColor}" />
                         <CheckBox x:Name="moonlightSupportCheckBox" Content="{lex:Loc ControllerSupportMoonlightSunshine}"

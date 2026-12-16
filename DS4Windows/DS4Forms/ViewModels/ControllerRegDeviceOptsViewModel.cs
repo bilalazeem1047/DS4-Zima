@@ -46,6 +46,17 @@ namespace DS4WinWPF.DS4Forms.ViewModels
 
         public bool EnableDS3 { get => serviceDeviceOpts.DS3DeviceOpts.Enabled; set => serviceDeviceOpts.SetManualSupport(ControllerSupportFamily.DualShock3, value); }
         public bool EnableGameCube { get => serviceDeviceOpts.GameCubeDeviceOpts.Enabled; set => serviceDeviceOpts.SetManualSupport(ControllerSupportFamily.GameCube, value); }
+        public bool EnableGenericHid { get => serviceDeviceOpts.GenericHidDeviceOpts.Enabled; set => serviceDeviceOpts.SetManualSupport(ControllerSupportFamily.GenericHid, value); }
+        public bool GenericHidIncludeAllGamepads
+        {
+            get => serviceDeviceOpts.GenericHidDeviceOpts.IncludeAllGamepads;
+            set
+            {
+                if (serviceDeviceOpts.GenericHidDeviceOpts.IncludeAllGamepads == value) return;
+                serviceDeviceOpts.GenericHidDeviceOpts.IncludeAllGamepads = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(GenericHidIncludeAllGamepads)));
+            }
+        }
 
         public event PropertyChangedEventHandler PropertyChanged;
         internal void RefreshSupportSetting(ControllerSupportFamily family) =>
@@ -57,6 +68,7 @@ namespace DS4WinWPF.DS4Forms.ViewModels
                 ControllerSupportFamily.SwitchPro => nameof(EnableSwitchPro),
                 ControllerSupportFamily.JoyCon => nameof(EnableJoyCon),
                 ControllerSupportFamily.GameCube => nameof(EnableGameCube),
+                ControllerSupportFamily.GenericHid => nameof(EnableGenericHid),
                 _ => null,
             }));
 

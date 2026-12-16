@@ -647,6 +647,18 @@ Disabled:
   <data name="ControllerSupportGameCube" xml:space="preserve">
     <value>GameCube Support</value>
   </data>
+  <data name="ControllerSupportGenericHid" xml:space="preserve">
+    <value>Generic HID gamepads (Nyx Joy-Con)</value>
+  </data>
+  <data name="ControllerSupportGenericHidTip" xml:space="preserve">
+    <value>Reads DirectInput style USB gamepads through the Windows HID parser. The hekate Nyx "Joy-Con as USB gamepad" mode (11EC:A7E1) is always recognised while this is on. Button and axis mappings are stored in GenericHidMappings.xml in the DS4Windows data folder.</value>
+  </data>
+  <data name="ControllerSupportGenericHidAll" xml:space="preserve">
+    <value>Also use other generic HID gamepads</value>
+  </data>
+  <data name="ControllerSupportGenericHidAllTip" xml:space="preserve">
+    <value>Also claims any other joystick or gamepad HID device that DS4Windows does not already support. Off by default; virtual controllers created by DS4Windows are never claimed.</value>
+  </data>
   <data name="ControllerSupportSwitchPro" xml:space="preserve">
     <value>Switch Pro Support</value>
   </data>

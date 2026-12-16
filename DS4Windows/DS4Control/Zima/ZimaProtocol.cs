@@ -42,6 +42,7 @@ namespace DS4WinWPF.DS4Control.Zima
             InputDeviceType.Switch2JoyConRight => "JoyConR",
             InputDeviceType.Switch2JoyConJoined => "JoyConPair",
             InputDeviceType.Switch2GameCube => "GameCube",
+            InputDeviceType.GenericHid => "GenericHid",
             _ => "Other",
         };
 

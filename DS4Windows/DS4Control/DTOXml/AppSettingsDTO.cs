@@ -1083,6 +1083,11 @@ namespace DS4WinWPF.DS4Control.DTOXml
                 {
                     Enabled = source.deviceOptions.GameCubeDeviceOpts.Enabled,
                 },
+                GenericHidSupportSettings = new GenericHidSupportSettings()
+                {
+                    Enabled = source.deviceOptions.GenericHidDeviceOpts.Enabled,
+                    IncludeAllGamepads = source.deviceOptions.GenericHidDeviceOpts.IncludeAllGamepads,
+                },
                 SwitchProSupportSettings = new SwitchProSupportSettings()
                 {
                     Enabled = source.deviceOptions.SwitchProDeviceOpts.Enabled,
@@ -1226,6 +1231,9 @@ namespace DS4WinWPF.DS4Control.DTOXml
             destination.deviceOptions.DualSenseOpts.Enabled = DeviceOptions.DualSenseSupportSettings.Enabled;
             destination.deviceOptions.SwitchProDeviceOpts.Enabled = DeviceOptions.SwitchProSupportSettings.Enabled;
             destination.deviceOptions.GameCubeDeviceOpts.Enabled = DeviceOptions.GameCubeSupportSettings.Enabled;
+            destination.deviceOptions.GenericHidDeviceOpts.Enabled = DeviceOptions.GenericHidSupportSettings.Enabled;
+            destination.deviceOptions.GenericHidDeviceOpts.IncludeAllGamepads =
+                DeviceOptions.GenericHidSupportSettings.IncludeAllGamepads;
             destination.deviceOptions.JoyConDeviceOpts.Enabled = DeviceOptions.JoyConSupportSettings.Enabled;
             destination.deviceOptions.JoyConDeviceOpts.AutomaticPairing =
                 DeviceOptions.JoyConSupportSettings.AutomaticPairing;
@@ -1324,6 +1332,8 @@ namespace DS4WinWPF.DS4Control.DTOXml
 
         public GameCubeSupportSettings GameCubeSupportSettings { get; set; } = new();
 
+        public GenericHidSupportSettings GenericHidSupportSettings { get; set; } = new();
+
         public JoyConSupportSettings JoyConSupportSettings
         {
             get; set;
@@ -1384,6 +1394,30 @@ namespace DS4WinWPF.DS4Control.DTOXml
     public sealed class GameCubeSupportSettings : BaseInputDeviceSettingsGroup
     {
         public GameCubeSupportSettings() => Enabled = GameCubeDeviceOptions.DefaultEnable;
+    }
+
+    public sealed class GenericHidSupportSettings : BaseInputDeviceSettingsGroup
+    {
+        public GenericHidSupportSettings() : base()
+        {
+            Enabled = GenericHidDeviceOptions.DefaultEnable;
+        }
+
+        [XmlIgnore]
+        public bool IncludeAllGamepads { get; set; } = GenericHidDeviceOptions.DefaultIncludeAllGamepads;
+
+        [XmlElement("IncludeAllGamepads")]
+        public string IncludeAllGamepadsString
+        {
+            get => IncludeAllGamepads.ToString();
+            set
+            {
+                if (bool.TryParse(value, out bool temp))
+                {
+                    IncludeAllGamepads = temp;
+                }
+            }
+        }
     }
 
     public class SwitchProSupportSettings : BaseInputDeviceSettingsGroup

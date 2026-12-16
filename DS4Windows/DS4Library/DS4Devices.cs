@@ -184,6 +184,7 @@ namespace DS4Windows
             new VidPidInfo(0x20D6, 0x792A, "PowerA FUSION Wired Fightpad for PS4", InputDeviceType.DS4, VidPidFeatureSet.NoGyroCalib), // No lightbar, gyro, or sticks
             new VidPidInfo(0x044F, 0xD00E, "Thrustmaster eSwap Pro", InputDeviceType.DS4, VidPidFeatureSet.NoGyroCalib | VidPidFeatureSet.NoBatteryReading), // Thrustmaster eSwap Pro (wired only. No lightbar or gyro)
             new VidPidInfo(0x054C, 0x0268, "DualShock 3 (SXS)", InputDeviceType.DS3, VidPidFeatureSet.DefaultDS4, checkConnection: DS3Device.DetermineConnectionType), // Sony DualShock 3 using DsHidMini driver (SXS) or Sony Sixaxis driver
+            new VidPidInfo(GenericHidMapping.NyxVendorId, GenericHidMapping.NyxProductId, GenericHidMapping.NyxName, InputDeviceType.GenericHid, GenericHidGamepadDevice.DefaultFeatureSet, checkConnection: GenericHidGamepadDevice.DetermineConnectionType), // hekate Nyx "Joy-Con as USB gamepad" (DirectInput only, previously needed x360ce). Parsed through the generic HID path.
             new VidPidInfo(0x0C12, 0x0E15, "Playmax Wired Controller (PS4)", InputDeviceType.DS4, VidPidFeatureSet.NoBatteryReading | VidPidFeatureSet.NoGyroCalib), // Generic PS4 Controller by Playmax (brand primarily in New Zealand). Standard Wired PS4 controller, no Gyro, no Lightbar, no Battery. There is a newer model but I'm not sure if it uses a different Vid or Pid yet.
         };
 
@@ -434,17 +435,101 @@ namespace DS4Windows
                 MoonlightVirtualDevicePolicy.IsSunshineHostRunning());
         }
 
+        // Generic HID gamepads whose capabilities were unusable. Cleared on stop.
+        private static readonly HashSet<string> rejectedGenericPaths =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// VID/PID pairs a generic HID gamepad must never claim: devices that
+        /// have a dedicated device class (Sony, Nintendo) and the virtual
+        /// controllers DS4Windows creates through VIIPER/ViGEm.
+        /// </summary>
+        internal static bool IsBlockedGenericHidIdentity(int vendorId, int productId)
+        {
+            if (vendorId == SONY_VID || vendorId == NINTENDO_VENDOR_ID)
+                return true;
+            if (vendorId == 0x1209 && productId == 0xD10C)
+                return true; // VIIPER generic joystick
+            if (vendorId == 0x045E && productId == 0x028E)
+                return true; // Xbox 360 (VIIPER / ViGEm virtual instances)
+            return false;
+        }
+
+        /// <summary>
+        /// Pure part of the generic HID claim rule, kept separate for tests.
+        /// Known VID/PIDs are handled by their own entries and never claimed here.
+        /// </summary>
+        internal static bool ShouldClaimGenericHidGamepad(bool supportEnabled, bool includeAllGamepads,
+            ushort usagePage, ushort usage, int vendorId, int productId, bool knownDevice)
+        {
+            if (!supportEnabled || !includeAllGamepads || knownDevice)
+                return false;
+            if (usagePage != 0x01 || (usage != 0x04 && usage != 0x05))
+                return false;
+            return !IsBlockedGenericHidIdentity(vendorId, productId);
+        }
+
+        private static bool IsKnownVidPid(int vendorId, int productId)
+        {
+            for (int i = 0; i < knownDevices.Length; i++)
+            {
+                if (knownDevices[i].vid == vendorId && knownDevices[i].pid == productId)
+                    return true;
+            }
+
+            return false;
+        }
+
+        // Candidate filter handed to HID enumeration for devices outside knownDevices.
+        private static bool IsGenericHidGamepadCandidate(HidDevice device)
+        {
+            GenericHidDeviceOptions opts = Global.DeviceOptions.GenericHidDeviceOpts;
+            int vid = device.Attributes.VendorId;
+            int pid = device.Attributes.ProductId;
+            if (!ShouldClaimGenericHidGamepad(opts.Enabled, opts.IncludeAllGamepads,
+                    device.Capabilities.UsagePage, device.Capabilities.Usage, vid, pid,
+                    IsKnownVidPid(vid, pid)))
+                return false;
+
+            string path = device.DevicePath;
+            if (rejectedGenericPaths.Contains(path))
+                return false;
+
+            // Same virtual device filters as the physical controller path, but
+            // strict: no Moonlight exception. Prevents VIIPER outputs and other
+            // emulated pads from being read back as input (feedback loops).
+            return !IsOwnVirtualDevice(path) &&
+                !Global.CheckIfUsbIpWin2Device(path) &&
+                !Global.CheckIfVirtualDevice(path) &&
+                path.IndexOf("&ig_", StringComparison.OrdinalIgnoreCase) < 0; // XInput devices
+        }
+
+        private static VidPidInfo ResolveMetaInfo(HidDevice device)
+        {
+            int vid = device.Attributes.VendorId;
+            int pid = device.Attributes.ProductId;
+            for (int i = 0; i < knownDevices.Length; i++)
+            {
+                if (knownDevices[i].vid == vid && knownDevices[i].pid == pid)
+                    return knownDevices[i];
+            }
+
+            return new VidPidInfo(vid, pid,
+                string.IsNullOrWhiteSpace(device.Description) ? "Generic HID Gamepad" : device.Description.Trim(),
+                InputDeviceType.GenericHid, GenericHidGamepadDevice.DefaultFeatureSet,
+                GenericHidGamepadDevice.DetermineConnectionType);
+        }
+
         // Enumerates ds4 controllers in the system
         public static void findControllers()
         {
             lock (Devices)
             {
                 var observedDisabledPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                IEnumerable<HidDevice> hDevices = HidDevices.EnumerateDS4(knownDevices);
+                IEnumerable<HidDevice> hDevices = HidDevices.EnumerateDS4(knownDevices, IsGenericHidGamepadCandidate);
                 hDevices = hDevices.Where(d =>
                 {
-                    VidPidInfo metainfo = knownDevices.Single(x => x.vid == d.Attributes.VendorId &&
-                        x.pid == d.Attributes.ProductId);
+                    VidPidInfo metainfo = ResolveMetaInfo(d);
                     if (PreparePendingDevice(d, metainfo))
                         return true;
 
@@ -467,8 +552,7 @@ namespace DS4Windows
                 {
                     // Need VidPidInfo instance to get CheckConnectionDelegate and
                     // check the connection type
-                    VidPidInfo metainfo = knownDevices.Single(x => x.vid == d.Attributes.VendorId &&
-                        x.pid == d.Attributes.ProductId);
+                    VidPidInfo metainfo = ResolveMetaInfo(d);
 
                     //return DS4Device.HidConnectionType(d);
                     return metainfo.checkConnection(d);
@@ -486,8 +570,7 @@ namespace DS4Windows
                 //foreach (HidDevice hDevice in hDevices)
                 {
                     HidDevice hDevice = tempList[i];
-                    VidPidInfo metainfo = knownDevices.Single(x => x.vid == hDevice.Attributes.VendorId &&
-                        x.pid == hDevice.Attributes.ProductId);
+                    VidPidInfo metainfo = ResolveMetaInfo(hDevice);
 
                     if (!metainfo.featureSet.HasFlag(VidPidFeatureSet.VendorDefinedDevice) &&
                         hDevice.Capabilities.UsagePage >= 0xFF00)
@@ -546,7 +629,8 @@ namespace DS4Windows
                         }
                         else if (metainfo.inputDevType == InputDeviceType.DS4 &&
                             metainfo.checkConnection(hDevice) == ConnectionType.SONYWA ||
-                            metainfo.inputDevType == InputDeviceType.DS3)
+                            metainfo.inputDevType == InputDeviceType.DS3 ||
+                            metainfo.inputDevType == InputDeviceType.GenericHid)
                         {
                             serial = hDevice.GenerateFakeHwSerial();
                         }
@@ -621,6 +705,13 @@ namespace DS4Windows
                                 serialDevices.Add(serial, ds4Device);
                                 AppLogger.LogToGui($"{DS4WinWPF.Properties.Resources.FoundController} {ds4Device.getMacAddress()} ({ds4Device.getConnectionType()}) ({ds4Device.DisplayName}).",false);
                             }
+                            else if (metainfo.inputDevType == InputDeviceType.GenericHid)
+                            {
+                                // Unusable generic device: remember the path so it is not
+                                // re-probed (and re-logged) on every enumeration pass.
+                                rejectedGenericPaths.Add(hDevice.DevicePath);
+                                hDevice.CloseDevice();
+                            }
                         }
                     }
                 }
@@ -656,6 +747,7 @@ namespace DS4Windows
 
                 Devices.Clear();
                 DevicePaths.Clear();
+                rejectedGenericPaths.Clear();
                 disabledSupportPaths.Clear();
                 deviceSerials.Clear();
                 DisabledDevices.Clear();

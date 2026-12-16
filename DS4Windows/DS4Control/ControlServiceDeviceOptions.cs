@@ -40,7 +40,8 @@ namespace DS4Windows
         SwitchPro = 8,
         JoyCon = 16,
         GameCube = 32,
-        All = DualShock3 | DualShock4 | DualSense | SwitchPro | JoyCon | GameCube,
+        GenericHid = 64,
+        All = DualShock3 | DualShock4 | DualSense | SwitchPro | JoyCon | GameCube | GenericHid,
     }
 
     public class ControlServiceDeviceOptions
@@ -65,6 +66,7 @@ namespace DS4Windows
             InputDeviceType.SwitchPro => ControllerSupportFamily.SwitchPro,
             InputDeviceType.JoyConL or InputDeviceType.JoyConR or InputDeviceType.JoyConGrip => ControllerSupportFamily.JoyCon,
             InputDeviceType.Switch2GameCube => ControllerSupportFamily.GameCube,
+            InputDeviceType.GenericHid => ControllerSupportFamily.GenericHid,
             _ => ControllerSupportFamily.None,
         };
 
@@ -76,6 +78,7 @@ namespace DS4Windows
             ControllerSupportFamily.SwitchPro => SwitchProDeviceOpts.Enabled,
             ControllerSupportFamily.JoyCon => JoyConDeviceOpts.Enabled,
             ControllerSupportFamily.GameCube => GameCubeDeviceOpts.Enabled,
+            ControllerSupportFamily.GenericHid => GenericHidDeviceOpts.Enabled,
             _ => false,
         };
 
@@ -113,6 +116,7 @@ namespace DS4Windows
                 case ControllerSupportFamily.SwitchPro: SwitchProDeviceOpts.Enabled = enabled; break;
                 case ControllerSupportFamily.JoyCon: JoyConDeviceOpts.Enabled = enabled; break;
                 case ControllerSupportFamily.GameCube: GameCubeDeviceOpts.Enabled = enabled; break;
+                case ControllerSupportFamily.GenericHid: GenericHidDeviceOpts.Enabled = enabled; break;
             }
         }
 
@@ -132,6 +136,8 @@ namespace DS4Windows
         public DS3DeviceOptions DS3DeviceOpts { get => dS3DeviceOpts; }
 
         public GameCubeDeviceOptions GameCubeDeviceOpts { get; } = new();
+
+        public GenericHidDeviceOptions GenericHidDeviceOpts { get; } = new();
 
         private bool verboseLogMessages;
         public bool VerboseLogMessages { get => verboseLogMessages; set => verboseLogMessages = value; }
@@ -168,6 +174,23 @@ namespace DS4Windows
         public const bool DefaultEnable = false;
         private volatile bool enabled = DefaultEnable;
         public bool Enabled { get => enabled; set => enabled = value; }
+    }
+
+    /// <summary>
+    /// "Generic HID gamepads": DirectInput style joystick/gamepad HID devices
+    /// that no other device class claims. <see cref="Enabled"/> turns the
+    /// support on (the hekate Nyx Joy-Con 11EC:A7E1 is always recognised while
+    /// it is on); <see cref="IncludeAllGamepads"/> additionally claims every
+    /// other generic HID gamepad and is off by default.
+    /// </summary>
+    public sealed class GenericHidDeviceOptions
+    {
+        public const bool DefaultEnable = true;
+        public const bool DefaultIncludeAllGamepads = false;
+        private volatile bool enabled = DefaultEnable;
+        private volatile bool includeAllGamepads = DefaultIncludeAllGamepads;
+        public bool Enabled { get => enabled; set => enabled = value; }
+        public bool IncludeAllGamepads { get => includeAllGamepads; set => includeAllGamepads = value; }
     }
 
     public class DS4DeviceOptions
