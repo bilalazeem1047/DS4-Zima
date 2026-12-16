@@ -1,0 +1,575 @@
+//! An in-process fake core: three controllers, animated input, profiles,
+//! slots, a log and settings, so the UI works without Windows.
+use crate::core::{Cmd, ConnState, CoreEvent};
+use crate::protocol::*;
+use eframe::egui::Context;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+pub struct MockCore {
+    pub controllers: Vec<Controller>,
+    pub slots: Vec<Slot>,
+    pub profiles: Vec<(String, String)>,
+    pub settings: Settings,
+    pub log: Vec<LogLine>,
+    pub running: bool,
+    pub subscribed: BTreeSet<u32>,
+    t: f32,
+    since_link: f32,
+    since_log: f32,
+    since_drain: f32,
+    log_n: u32,
+}
+
+fn xml_for(name: &str) -> String {
+    format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<DS4Windows>\n  <ProfileName>{name}</ProfileName>\n</DS4Windows>\n")
+}
+
+fn controller(index: u32, name: &str, kind: Kind, conn: Conn, battery: u8, charging: bool, slot: Option<u32>, ty: OutputType) -> Controller {
+    Controller {
+        index,
+        mac: format!("60:6B:BD:00:00:{index:02X}"),
+        name: name.into(),
+        kind,
+        conn,
+        battery,
+        charging,
+        profile: "Default".into(),
+        output_slot: slot,
+        output_type: ty,
+        exclusive: true,
+        color: None,
+        paired_with: None,
+    }
+}
+
+impl MockCore {
+    pub fn new() -> MockCore {
+        let mut l = controller(1, "Joy-Con (L)", Kind::JoyConL, Conn::BT, 74, false, Some(2), OutputType::X360);
+        let mut r = controller(2, "Joy-Con (R)", Kind::JoyConR, Conn::BT, 58, false, None, OutputType::None);
+        l.paired_with = Some(2);
+        r.paired_with = Some(1);
+        l.color = Some("#0AB9E6".into());
+        r.color = Some("#FF3C28".into());
+        let mut nyx = controller(3, "Nyx Joy-Con", Kind::GenericHid, Conn::BT, 91, false, Some(3), OutputType::DS4);
+        nyx.profile = "Platformer".into();
+        let mut ds4 = controller(0, "DualShock 4 v2", Kind::DS4, Conn::USB, 100, true, Some(1), OutputType::X360);
+        ds4.color = Some("#1E3CFF".into());
+        let controllers = vec![ds4, l, r, nyx];
+        let mut slots: Vec<Slot> = (1..=8).map(|s| Slot { slot: s, ty: OutputType::Empty, permanent: false, input_index: None }).collect();
+        slots[0] = Slot { slot: 1, ty: OutputType::X360, permanent: false, input_index: Some(0) };
+        slots[1] = Slot { slot: 2, ty: OutputType::X360, permanent: true, input_index: Some(1) };
+        slots[2] = Slot { slot: 3, ty: OutputType::DS4, permanent: false, input_index: Some(3) };
+        let profiles = ["Default", "Xbox", "Platformer", "Racing"].iter().map(|n| (n.to_string(), xml_for(n))).collect();
+        let mut settings = Settings::new();
+        settings.insert("startMinimized".into(), json!(false));
+        settings.insert("checkForUpdates".into(), json!(true));
+        settings.insert("closeMinimizes".into(), json!(true));
+        settings.insert("hideDs4Controller".into(), json!(true));
+        settings.insert("flashWhenLate".into(), json!(true));
+        settings.insert("flashWhenLateAt".into(), json!(500));
+        settings.insert("lightbarBrightness".into(), json!(80));
+        settings.insert("profilesPath".into(), json!("%APPDATA%\\DS4Windows\\Profiles"));
+        settings.insert("language".into(), json!("en"));
+        let log = vec![
+            line("info", "Core started (mock)"),
+            line("info", "DualShock 4 v2 connected over USB"),
+            line("info", "Joy-Con (L) and Joy-Con (R) paired"),
+            line("warn", "Nyx Joy-Con: report rate lower than expected"),
+            line("error", "Could not read profile 'Broken.xml'"),
+        ];
+        MockCore {
+            controllers,
+            slots,
+            profiles,
+            settings,
+            log,
+            running: true,
+            subscribed: BTreeSet::new(),
+            t: 0.0,
+            since_link: 0.0,
+            since_log: 0.0,
+            since_drain: 0.0,
+            log_n: 0,
+        }
+    }
+
+    pub fn profile_names(&self) -> Vec<String> {
+        self.profiles.iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    pub fn snapshot(&self) -> Event {
+        Event::Snapshot {
+            controllers: self.controllers.clone(),
+            slots: self.slots.clone(),
+            profiles: self.profile_names(),
+            settings: self.settings.clone(),
+            running: self.running,
+        }
+    }
+
+    fn ok(id: u32, extra: Value) -> Event {
+        let rest: Map<String, Value> = match extra {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
+        Event::Ok { id, rest }
+    }
+
+    fn err(id: u32, code: &str, msg: &str) -> Event {
+        Event::Err { id, code: code.into(), msg: msg.into() }
+    }
+
+    fn push_log(&mut self, level: &str, msg: &str) -> Event {
+        let l = line(level, msg);
+        self.log.push(l.clone());
+        if self.log.len() > 500 {
+            self.log.remove(0);
+        }
+        Event::Log(l)
+    }
+
+    fn has_profile(&self, n: &str) -> bool {
+        self.profiles.iter().any(|(p, _)| p == n)
+    }
+
+    /// Answers one request: the reply first, then the events it causes.
+    pub fn handle(&mut self, id: u32, req: &Req) -> Vec<Event> {
+        let mut out = vec![];
+        match req {
+            Req::Hello { .. } => {
+                out.push(Self::ok(id, json!({"proto": 1, "core": "mock-0.1"})));
+                out.push(self.snapshot());
+                out.push(Event::Logbatch { lines: self.log.clone() });
+            }
+            Req::Ping => out.push(Self::ok(id, json!({}))),
+            Req::Start | Req::Stop | Req::Restart => {
+                self.running = !matches!(req, Req::Stop);
+                let m = if self.running { "Service started" } else { "Service stopped" };
+                out.push(Self::ok(id, json!({})));
+                out.push(self.push_log("info", m));
+                out.push(self.snapshot());
+            }
+            Req::SubscribeInput { index } => {
+                if self.controllers.iter().any(|c| c.index == *index) {
+                    self.subscribed.insert(*index);
+                    out.push(Self::ok(id, json!({})));
+                } else {
+                    out.push(Self::err(id, "nocontroller", "no such controller"));
+                }
+            }
+            Req::UnsubscribeInput { index } => {
+                self.subscribed.remove(index);
+                out.push(Self::ok(id, json!({})));
+            }
+            Req::SetProfile { index, profile } => {
+                if !self.has_profile(profile) {
+                    out.push(Self::err(id, "noprofile", "no such profile"));
+                } else if let Some(c) = self.controllers.iter_mut().find(|c| c.index == *index) {
+                    c.profile = profile.clone();
+                    out.push(Self::ok(id, json!({})));
+                    out.push(Event::Controllers { controllers: self.controllers.clone() });
+                } else {
+                    out.push(Self::err(id, "nocontroller", "no such controller"));
+                }
+            }
+            Req::ProfileList => out.push(Self::ok(id, json!({"profiles": self.profile_names()}))),
+            Req::ProfileGet { name } => match self.profiles.iter().find(|(n, _)| n == name) {
+                Some((_, xml)) => out.push(Self::ok(id, json!({"xml": xml}))),
+                None => out.push(Self::err(id, "noprofile", "no such profile")),
+            },
+            Req::ProfilePut { name, xml } => {
+                match self.profiles.iter_mut().find(|(n, _)| n == name) {
+                    Some(p) => p.1 = xml.clone(),
+                    None => self.profiles.push((name.clone(), xml.clone())),
+                }
+                out.push(Self::ok(id, json!({})));
+                out.push(Event::Profiles { profiles: self.profile_names() });
+            }
+            Req::ProfileCreate { name } => {
+                if name.trim().is_empty() || self.has_profile(name) {
+                    out.push(Self::err(id, "exists", "a profile with that name exists or the name is empty"));
+                } else {
+                    self.profiles.push((name.clone(), xml_for(name)));
+                    out.push(Self::ok(id, json!({})));
+                    out.push(Event::Profiles { profiles: self.profile_names() });
+                }
+            }
+            Req::ProfileDuplicate { name, new_name } => {
+                let src = self.profiles.iter().find(|(n, _)| n == name).map(|p| p.1.clone());
+                match src {
+                    None => out.push(Self::err(id, "noprofile", "no such profile")),
+                    Some(_) if new_name.trim().is_empty() || self.has_profile(new_name) => {
+                        out.push(Self::err(id, "exists", "a profile with that name exists or the name is empty"))
+                    }
+                    Some(xml) => {
+                        self.profiles.push((new_name.clone(), xml));
+                        out.push(Self::ok(id, json!({})));
+                        out.push(Event::Profiles { profiles: self.profile_names() });
+                    }
+                }
+            }
+            Req::ProfileRename { name, new_name } => {
+                if !self.has_profile(name) {
+                    out.push(Self::err(id, "noprofile", "no such profile"));
+                } else if new_name.trim().is_empty() || self.has_profile(new_name) {
+                    out.push(Self::err(id, "exists", "a profile with that name exists or the name is empty"));
+                } else {
+                    if let Some(p) = self.profiles.iter_mut().find(|(n, _)| n == name) {
+                        p.0 = new_name.clone();
+                    }
+                    for c in self.controllers.iter_mut().filter(|c| c.profile == *name) {
+                        c.profile = new_name.clone();
+                    }
+                    out.push(Self::ok(id, json!({})));
+                    out.push(Event::Profiles { profiles: self.profile_names() });
+                    out.push(Event::Controllers { controllers: self.controllers.clone() });
+                }
+            }
+            Req::ProfileDelete { name } => {
+                if name == "Default" || !self.has_profile(name) {
+                    out.push(Self::err(id, "denied", "cannot delete that profile"));
+                } else {
+                    self.profiles.retain(|(n, _)| n != name);
+                    for c in self.controllers.iter_mut().filter(|c| c.profile == *name) {
+                        c.profile = "Default".into();
+                    }
+                    out.push(Self::ok(id, json!({})));
+                    out.push(Event::Profiles { profiles: self.profile_names() });
+                    out.push(Event::Controllers { controllers: self.controllers.clone() });
+                }
+            }
+            Req::SlotSet { slot, ty, permanent } => match self.slots.iter_mut().find(|s| s.slot == *slot) {
+                Some(s) => {
+                    s.ty = *ty;
+                    s.permanent = *permanent;
+                    if *ty == OutputType::Empty {
+                        s.input_index = None;
+                    }
+                    out.push(Self::ok(id, json!({})));
+                    out.push(Event::Slots { slots: self.slots.clone() });
+                }
+                None => out.push(Self::err(id, "noslot", "no such slot")),
+            },
+            Req::SettingsSet { key, value } => {
+                if self.settings.contains_key(key) {
+                    self.settings.insert(key.clone(), value.clone());
+                    out.push(Self::ok(id, json!({})));
+                } else {
+                    out.push(Self::err(id, "nokey", "unknown setting"));
+                }
+            }
+            Req::ControllerDisconnect { index } => {
+                if let Some(pos) = self.controllers.iter().position(|c| c.index == *index) {
+                    let gone = self.controllers.remove(pos);
+                    self.subscribed.remove(index);
+                    for s in self.slots.iter_mut().filter(|s| s.input_index == Some(*index) && !s.permanent) {
+                        s.input_index = None;
+                    }
+                    out.push(Self::ok(id, json!({})));
+                    out.push(self.push_log("info", &format!("{} disconnected", gone.name)));
+                    out.push(Event::Controllers { controllers: self.controllers.clone() });
+                    out.push(Event::Slots { slots: self.slots.clone() });
+                } else {
+                    out.push(Self::err(id, "nocontroller", "no such controller"));
+                }
+            }
+            Req::ControllerIdentify { index } => {
+                if self.controllers.iter().any(|c| c.index == *index) {
+                    out.push(Self::ok(id, json!({})));
+                    out.push(self.push_log("info", &format!("Identify controller {index}")));
+                } else {
+                    out.push(Self::err(id, "nocontroller", "no such controller"));
+                }
+            }
+            Req::LogExport { path } => {
+                let text: String = self.log.iter().map(|l| format!("{} {:?} {}\n", l.time, l.level, l.msg)).collect();
+                match std::fs::write(path, text) {
+                    Ok(()) => out.push(Self::ok(id, json!({}))),
+                    Err(e) => out.push(Self::err(id, "io", &e.to_string())),
+                }
+            }
+        }
+        out
+    }
+
+    /// Advances the fake world by `dt` seconds and returns what it emits.
+    pub fn tick(&mut self, dt: f32) -> Vec<Event> {
+        self.t += dt;
+        self.since_link += dt;
+        self.since_log += dt;
+        self.since_drain += dt;
+        let mut out = vec![];
+        if !self.running {
+            return out;
+        }
+        for &i in &self.subscribed {
+            out.push(Event::Input(fake_input(i, self.t)));
+        }
+        if self.since_link >= 2.0 {
+            self.since_link = 0.0;
+            for c in &self.controllers {
+                let wobble = (self.t * 0.7 + c.index as f32).sin();
+                let latency = if c.conn == Conn::USB { 1.5 } else { 8.0 + 3.0 * wobble };
+                let drops = if c.kind == Kind::GenericHid { 14 } else if c.conn == Conn::USB { 0 } else { 2 };
+                out.push(Event::Link { index: c.index, latency_ms: (latency * 10.0).round() / 10.0, drops_last_hour: drops });
+            }
+        }
+        if self.since_drain >= 30.0 {
+            self.since_drain = 0.0;
+            for c in self.controllers.iter_mut().filter(|c| !c.charging && c.battery > 1) {
+                c.battery -= 1;
+            }
+            out.push(Event::Controllers { controllers: self.controllers.clone() });
+        }
+        if self.since_log >= 6.0 {
+            self.since_log = 0.0;
+            self.log_n += 1;
+            let n = self.log_n;
+            let (lvl, m) = match n % 4 {
+                0 => ("warn", format!("Nyx Joy-Con: late report #{n}")),
+                _ => ("info", format!("Heartbeat {n}")),
+            };
+            out.push(self.push_log(lvl, &m));
+        }
+        out
+    }
+}
+
+impl Default for MockCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn line(level: &str, msg: &str) -> LogLine {
+    LogLine {
+        time: now_iso(),
+        level: match level {
+            "warn" => Level::Warn,
+            "error" => Level::Error,
+            _ => Level::Info,
+        },
+        msg: msg.into(),
+    }
+}
+
+/// UTC time as ISO-8601 (no chrono needed).
+pub fn now_iso() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // civil-from-days (Howard Hinnant)
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Sticks circle, triggers pulse, buttons cycle.
+pub fn fake_input(index: u32, t: f32) -> Input {
+    let ph = index as f32 * 0.9;
+    let stick = |a: f32| (127.5 + 100.0 * a) as u8;
+    let step = ((t * 1.5) as usize + index as usize) % 20;
+    let trig = |a: f32| (a.sin().abs().powi(3) * 255.0) as u8;
+    Input {
+        index,
+        lx: stick((t * 1.3 + ph).cos()),
+        ly: stick((t * 1.3 + ph).sin()),
+        rx: stick((t * 0.8 + ph).sin() * 0.7),
+        ry: stick((t * 0.8 + ph).cos() * 0.7),
+        l2: trig(t * 0.9 + ph),
+        r2: trig(t * 0.6 + ph),
+        buttons: (1u32 << step) | if ((t * 3.0) as u32) % 5 == 0 { 1 } else { 0 },
+        gyro: [(t + ph).sin(), (t * 0.5).cos(), 0.0],
+        accel: [0.0, 0.0, 1.0],
+    }
+}
+
+/// The mock's thread: same channels as the real client.
+pub fn run(cmds: Receiver<Cmd>, tx: Sender<CoreEvent>, ctx: Context) {
+    let send = |ev: CoreEvent| {
+        let ok = tx.send(ev).is_ok();
+        ctx.request_repaint();
+        ok
+    };
+    let mut core = MockCore::new();
+    if !send(CoreEvent::State(ConnState::Connecting)) {
+        return;
+    }
+    // pretend the handshake happened
+    for ev in core.handle(1, &Req::Hello { proto: PROTO, client: CLIENT.into() }) {
+        let ev = match ev {
+            Event::Ok { .. } => CoreEvent::State(ConnState::Connected { core: "mock-0.1".into() }),
+            e => CoreEvent::Msg(e),
+        };
+        if !send(ev) {
+            return;
+        }
+    }
+    let mut last = Instant::now();
+    loop {
+        match cmds.recv_timeout(Duration::from_millis(16)) {
+            Ok(Cmd::Send(id, req)) => {
+                for ev in core.handle(id, &req) {
+                    if !send(CoreEvent::Msg(ev)) {
+                        return;
+                    }
+                }
+            }
+            Ok(Cmd::Retry) => {}
+            Ok(Cmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(last).as_secs_f32();
+        if dt >= 0.016 {
+            last = now;
+            for ev in core.tick(dt) {
+                if !send(CoreEvent::Msg(ev)) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_ok(e: &Event, id: u32) -> bool {
+        matches!(e, Event::Ok { id: i, .. } if *i == id)
+    }
+    fn is_err(e: &Event, id: u32) -> bool {
+        matches!(e, Event::Err { id: i, .. } if *i == id)
+    }
+
+    #[test]
+    fn hello_gives_ok_snapshot_and_log() {
+        let mut m = MockCore::new();
+        let ev = m.handle(1, &Req::Hello { proto: 1, client: "t".into() });
+        assert!(is_ok(&ev[0], 1));
+        match &ev[1] {
+            Event::Snapshot { controllers, slots, profiles, settings, running } => {
+                assert_eq!(controllers.len(), 4); // DS4 + two Joy-Con halves + Nyx
+                assert_eq!(slots.len(), 8);
+                assert!(profiles.contains(&"Default".to_string()));
+                assert!(!settings.is_empty());
+                assert!(running);
+            }
+            e => panic!("{e:?}"),
+        }
+        assert!(matches!(ev[2], Event::Logbatch { .. }));
+    }
+
+    #[test]
+    fn has_the_three_kinds_of_controller() {
+        let m = MockCore::new();
+        assert!(m.controllers.iter().any(|c| c.kind == Kind::DS4 && c.conn == Conn::USB));
+        assert!(m.controllers.iter().any(|c| c.kind == Kind::JoyConL && c.paired_with == Some(2)));
+        assert!(m.controllers.iter().any(|c| c.kind == Kind::JoyConR && c.paired_with == Some(1)));
+        assert!(m.controllers.iter().any(|c| c.kind == Kind::GenericHid && c.name.contains("Nyx")));
+    }
+
+    #[test]
+    fn set_profile_updates_controller() {
+        let mut m = MockCore::new();
+        let ev = m.handle(5, &Req::SetProfile { index: 0, profile: "Xbox".into() });
+        assert!(is_ok(&ev[0], 5));
+        assert_eq!(m.controllers[0].profile, "Xbox");
+        assert!(matches!(ev[1], Event::Controllers { .. }));
+        assert!(is_err(&m.handle(6, &Req::SetProfile { index: 0, profile: "Nope".into() })[0], 6));
+    }
+
+    #[test]
+    fn profile_lifecycle() {
+        let mut m = MockCore::new();
+        assert!(is_ok(&m.handle(1, &Req::ProfileCreate { name: "New".into() })[0], 1));
+        assert!(is_err(&m.handle(2, &Req::ProfileCreate { name: "New".into() })[0], 2));
+        assert!(is_ok(&m.handle(3, &Req::ProfileDuplicate { name: "New".into(), new_name: "Copy".into() })[0], 3));
+        assert!(is_ok(&m.handle(4, &Req::ProfileRename { name: "Copy".into(), new_name: "Renamed".into() })[0], 4));
+        assert!(m.has_profile("Renamed") && !m.has_profile("Copy"));
+        let got = m.handle(5, &Req::ProfileGet { name: "Renamed".into() });
+        assert!(matches!(&got[0], Event::Ok { rest, .. } if rest["xml"].as_str().is_some_and(|x| x.contains("<DS4Windows>"))));
+        m.handle(6, &Req::SetProfile { index: 0, profile: "Renamed".into() });
+        assert!(is_ok(&m.handle(7, &Req::ProfileDelete { name: "Renamed".into() })[0], 7));
+        assert_eq!(m.controllers[0].profile, "Default");
+        assert!(is_err(&m.handle(8, &Req::ProfileDelete { name: "Default".into() })[0], 8));
+        let put = m.handle(9, &Req::ProfilePut { name: "Imported".into(), xml: "<x/>".into() });
+        assert!(is_ok(&put[0], 9) && m.has_profile("Imported"));
+    }
+
+    #[test]
+    fn slot_and_settings() {
+        let mut m = MockCore::new();
+        let ev = m.handle(1, &Req::SlotSet { slot: 4, ty: OutputType::DS4, permanent: true });
+        assert!(is_ok(&ev[0], 1) && matches!(ev[1], Event::Slots { .. }));
+        assert_eq!(m.slots[3].ty, OutputType::DS4);
+        assert!(m.slots[3].permanent);
+        assert!(is_err(&m.handle(2, &Req::SlotSet { slot: 99, ty: OutputType::X360, permanent: false })[0], 2));
+        assert!(is_ok(&m.handle(3, &Req::SettingsSet { key: "flashWhenLateAt".into(), value: json!(750) })[0], 3));
+        assert_eq!(m.settings["flashWhenLateAt"], json!(750));
+        assert!(is_err(&m.handle(4, &Req::SettingsSet { key: "bogus".into(), value: json!(1) })[0], 4));
+    }
+
+    #[test]
+    fn input_only_while_subscribed() {
+        let mut m = MockCore::new();
+        assert!(!m.tick(0.02).iter().any(|e| matches!(e, Event::Input(_))));
+        m.handle(1, &Req::SubscribeInput { index: 0 });
+        let ev = m.tick(0.02);
+        assert!(ev.iter().any(|e| matches!(e, Event::Input(i) if i.index == 0)));
+        m.handle(2, &Req::UnsubscribeInput { index: 0 });
+        assert!(!m.tick(0.02).iter().any(|e| matches!(e, Event::Input(_))));
+    }
+
+    #[test]
+    fn link_events_every_two_seconds() {
+        let mut m = MockCore::new();
+        assert!(!m.tick(1.0).iter().any(|e| matches!(e, Event::Link { .. })));
+        let links = m.tick(1.1).into_iter().filter(|e| matches!(e, Event::Link { .. })).count();
+        assert_eq!(links, 4);
+    }
+
+    #[test]
+    fn disconnect_removes_controller() {
+        let mut m = MockCore::new();
+        let ev = m.handle(1, &Req::ControllerDisconnect { index: 3 });
+        assert!(is_ok(&ev[0], 1));
+        assert_eq!(m.controllers.len(), 3);
+        assert!(is_err(&m.handle(2, &Req::ControllerDisconnect { index: 3 })[0], 2));
+    }
+
+    #[test]
+    fn stop_and_start() {
+        let mut m = MockCore::new();
+        m.handle(1, &Req::Stop);
+        assert!(!m.running);
+        assert!(m.tick(5.0).is_empty());
+        m.handle(2, &Req::Start);
+        assert!(m.running);
+    }
+
+    #[test]
+    fn iso_time_shape() {
+        let t = now_iso();
+        assert_eq!(t.len(), 20);
+        assert!(t.ends_with('Z') && &t[10..11] == "T");
+    }
+
+    #[test]
+    fn fake_input_in_range_and_moves() {
+        let a = fake_input(0, 0.0);
+        let b = fake_input(0, 1.0);
+        assert_ne!((a.lx, a.ly), (b.lx, b.ly));
+        assert!(a.buttons != 0);
+    }
+}
