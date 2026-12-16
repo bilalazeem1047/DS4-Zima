@@ -51,6 +51,14 @@ internal static class KeyboardSpecialActionInput
     // loads a profile. Windows delivers callbacks through this message loop.
     internal static void Start()
     {
+        // A/B diagnostic: lets hardware testers rule the global hook in or out.
+        if (Environment.GetEnvironmentVariable("DS4ZIMA_DISABLE_KBHOOK") == "1")
+        {
+            NLog.LogManager.GetCurrentClassLogger().Info(
+                "Keyboard Special Action hook disabled by DS4ZIMA_DISABLE_KBHOOK=1.");
+            return;
+        }
+
         if (listener != null) return;
         listener = new CancellationTokenSource();
         CancellationToken token = listener.Token;
@@ -108,16 +116,23 @@ internal static class KeyboardSpecialActionInput
 
     private static IntPtr OnKeyboard(int code, IntPtr message, IntPtr data)
     {
-        if (code >= 0)
+        // An exception escaping a native callback is fatal to the process.
+        try
         {
-            int key = Marshal.ReadInt32(data);
-            if ((uint)key < keysDown.Length &&
-                (Volatile.Read(ref configuredKeys)[key] || Volatile.Read(ref keysDown[key])))
+            if (code >= 0 && data != IntPtr.Zero)
             {
-                var input = Marshal.PtrToStructure<KeyboardInput>(data);
-                if (input.ExtraInfo != OwnInputMarker)
-                    UpdateKey(key, input.Flags);
+                int key = Marshal.ReadInt32(data);
+                if ((uint)key < keysDown.Length &&
+                    (Volatile.Read(ref configuredKeys)[key] || Volatile.Read(ref keysDown[key])))
+                {
+                    var input = Marshal.PtrToStructure<KeyboardInput>(data);
+                    if (input.ExtraInfo != OwnInputMarker)
+                        UpdateKey(key, input.Flags);
+                }
             }
+        }
+        catch (Exception)
+        {
         }
 
         return CallNextHookEx(IntPtr.Zero, code, message, data);

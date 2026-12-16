@@ -8,6 +8,10 @@ namespace DS4Windows.InputDevices;
 internal sealed class LegacyNintendoRumbleOutput
 {
     private const int MaximumStopAttempts = 3;
+    // A/B diagnostic: deliver rumble on the caller's (input) thread, as if the
+    // dedicated writer thread did not exist.
+    internal static readonly bool InlineDelivery =
+        Environment.GetEnvironmentVariable("DS4ZIMA_RUMBLE_INLINE") == "1";
     private readonly object gate = new();
     private readonly byte[] latest;
     private readonly byte[] writing;
@@ -47,6 +51,7 @@ internal sealed class LegacyNintendoRumbleOutput
         lock (gate)
         {
             if (worker != null || stopping) throw new InvalidOperationException("Rumble owner cannot restart.");
+            if (InlineDelivery) return;
             worker = new Thread(Run) { Name = name, IsBackground = true, Priority = ThreadPriority.Normal };
             try { worker.Start(); }
             catch { worker = null; throw; }
@@ -65,16 +70,24 @@ internal sealed class LegacyNintendoRumbleOutput
             active = isActive;
             authority = publicationAuthority;
             WakeNoLock();
-            return true;
         }
+
+        if (InlineDelivery) PumpOnce();
+        return true;
     }
 
     // Preserve the existing input-pass refresh/retry cadence. No polling timer,
     // unbounded queue, native call or wait for delivery exists on this path.
     internal void RequestRetry()
     {
+        bool wakeRequested;
         lock (gate)
-            if (!stopping && pending) WakeNoLock();
+        {
+            wakeRequested = !stopping && pending;
+            if (wakeRequested) WakeNoLock();
+        }
+
+        if (InlineDelivery && wakeRequested) PumpOnce();
     }
 
     private void WakeNoLock()
@@ -180,6 +193,11 @@ internal sealed class LegacyNintendoRumbleOutput
     internal bool StopAndJoin(ReadOnlySpan<byte> neutral)
     {
         RequestStop(neutral);
+        if (InlineDelivery)
+        {
+            for (int attempt = 0; attempt < MaximumStopAttempts && PumpOnce(); attempt++) { }
+            return StopDelivered;
+        }
         Thread captured;
         lock (gate) captured = worker;
         if (captured == Thread.CurrentThread) return false;

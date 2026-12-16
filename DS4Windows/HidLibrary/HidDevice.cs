@@ -464,19 +464,19 @@ namespace DS4Windows
                             nativeHandle, &ov, out uint completedBytes, timeout, false))
                         {
                             uint error = (uint)Marshal.GetLastWin32Error();
-                            if (error == NativeMethods.WAIT_TIMEOUT)
-                            {
-                                // Both the buffer and OVERLAPPED stay pinned
-                                // and alive until the exact pending IRP has
-                                // been cancelled and drained.
-                                NativeMethods.CancelIoEx(nativeHandle,
-                                    (IntPtr)(&ov));
-                                NativeMethods.GetOverlappedResultPinned(
-                                    nativeHandle, &ov, out _, true);
-                                return ReadStatus.WaitTimedOut;
-                            }
-
-                            return ReadStatus.ReadError;
+                            // The OVERLAPPED lives on this stack frame and the
+                            // buffer is only pinned inside this fixed block. Any
+                            // failure (WAIT_TIMEOUT, ERROR_IO_INCOMPLETE, ...)
+                            // may leave the IRP pending, so always cancel and
+                            // drain it before the frame unwinds. If it already
+                            // completed, both calls are harmless no-ops.
+                            NativeMethods.CancelIoEx(nativeHandle,
+                                (IntPtr)(&ov));
+                            NativeMethods.GetOverlappedResultPinned(
+                                nativeHandle, &ov, out _, true);
+                            return error == NativeMethods.WAIT_TIMEOUT ||
+                                error == ERROR_IO_INCOMPLETE ?
+                                ReadStatus.WaitTimedOut : ReadStatus.ReadError;
                         }
 
                         if (captureByteCount)
@@ -542,6 +542,11 @@ namespace DS4Windows
             return NativeMethods.HidD_SetOutputReport(SafeReadHandle, outputBuffer, outputBuffer.Length);
         }
 
+        private const uint ERROR_IO_INCOMPLETE = 996;
+        // Callers pass 0 meaning "do not wait"; a pending overlapped write cannot
+        // be abandoned safely, so give it a short bounded window, then drain.
+        private const uint ZeroTimeoutWriteWaitMilliseconds = 100;
+
         public unsafe bool WriteOutputReportViaInterrupt(byte[] outputBuffer, int timeout)
         {
             return WriteOutputReportViaInterrupt(outputBuffer,
@@ -604,20 +609,21 @@ namespace DS4Windows
                         }
 
                         uint waitMilliseconds = timeout < 0 ? uint.MaxValue :
+                            timeout == 0 ? ZeroTimeoutWriteWaitMilliseconds :
                             (uint)timeout;
                         if (!NativeMethods.GetOverlappedResultExPinned(
                             nativeHandle, &ov, out _, waitMilliseconds,
                             false))
                         {
-                            uint error = (uint)Marshal.GetLastWin32Error();
-                            if (error == NativeMethods.WAIT_TIMEOUT)
-                            {
-                                NativeMethods.CancelIoEx(nativeHandle,
-                                    (IntPtr)(&ov));
-                                NativeMethods.GetOverlappedResultPinned(
-                                    nativeHandle, &ov, out _, true);
-                            }
-
+                            // A zero timeout reports ERROR_IO_INCOMPLETE, not
+                            // WAIT_TIMEOUT, while the IRP is still pending. The
+                            // OVERLAPPED is on this stack frame and the buffer
+                            // is unpinned on return, so never leave without the
+                            // IRP drained. Completed IRPs make these no-ops.
+                            NativeMethods.CancelIoEx(nativeHandle,
+                                (IntPtr)(&ov));
+                            NativeMethods.GetOverlappedResultPinned(
+                                nativeHandle, &ov, out _, true);
                             return false;
                         }
 
