@@ -50,3 +50,45 @@ first).
 serves the pipe. The UI (`DS4Zima.exe`) starts the core if the pipe is absent,
 and the core exits 5 s after the last client disconnects only if launched with
 `--exit-with-ui`.
+
+## v1.1: Joy-Con link / unlink
+
+Controller gains an optional `joyCon` object (present for original Joy-Cons
+and Joy-Con 2, absent for everything else):
+
+```
+"joyCon": {
+  "side": "L" | "R",
+  "linked": bool,              // part of a joined pair right now
+  "partner": index | null,     // the other half's controller index when linked
+  "owner": bool,               // linked: this half owns the pair's profile and virtual pad
+  "canLink": bool,             // standalone and at least one opposite-side standalone Joy-Con exists
+  "hold": "Vertical" | "Horizontal",   // standalone hold style (sideways = Horizontal)
+  "generation": "Original" | "JoyCon2"
+}
+```
+
+A joined pair is reported as two Controller entries that point at each other
+(`partner`); the owner carries `profile`, `outputSlot`, `outputType`. The UI
+shows them as one card.
+
+Settings key `joyConPairing`: `"auto"` (core joins L+R by itself, uses the
+saved pairs first) or `"manual"` (only explicit link requests and gestures).
+Default `"auto"`.
+
+Requests:
+- `joycon.link` `{"index":2,"partner":3}` (`partner` optional: when omitted
+  and exactly one opposite-side standalone Joy-Con exists, use it, else
+  `err` code `ambiguous` with `"candidates":[indices]`). `index` keeps its
+  profile and virtual pad. Works in either pairing mode: in `auto` mode a
+  manual link is remembered as a saved pair.
+- `joycon.unlink` `{"index":2}` (either half). Both halves become standalone
+  controllers, each with its own virtual pad and profile; in `auto` mode the
+  pair is forgotten so it is not rejoined automatically until linked again.
+- `joycon.setHold` `{"index":2,"hold":"Horizontal"}`
+- `controller.identify` on a Joy-Con flashes its player LEDs and rumbles.
+
+Event `joyconGesture` `{"t":"joyconGesture","kind":"linked"|"unlinked","indices":[2,3]}`
+when a pair changes because of a button gesture on the controllers (see
+core: press L on a left and R on a right Joy-Con within 0.5 s to link;
+hold SL+SR on one half for 2 s to unlink it), so the UI can toast it.
