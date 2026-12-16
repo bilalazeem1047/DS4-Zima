@@ -1,10 +1,12 @@
 //! The connection to the core: a background thread owns the pipe (or the
 //! in-process mock) and talks to the UI over `std::sync::mpsc`.
+#![cfg_attr(not(windows), allow(dead_code))]
 use crate::protocol::{Event, Req, Request, CLIENT, PROTO};
 use eframe::egui::Context;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+#[cfg(windows)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -42,12 +44,11 @@ pub struct Core {
     tx: Sender<Cmd>,
     pub rx: Receiver<CoreEvent>,
     next_id: u32,
-    pub mock: bool,
 }
 
 impl Core {
-    pub fn from_parts(tx: Sender<Cmd>, rx: Receiver<CoreEvent>, mock: bool) -> Core {
-        Core { tx, rx, next_id: HELLO_ID + 1, mock }
+    pub fn from_parts(tx: Sender<Cmd>, rx: Receiver<CoreEvent>) -> Core {
+        Core { tx, rx, next_id: HELLO_ID + 1 }
     }
 
     /// Sends a request; returns its id so the caller can match the reply.
@@ -77,10 +78,10 @@ pub fn spawn(ctx: &Context, mock: bool) -> Core {
     let ctx = ctx.clone();
     if mock || !cfg!(windows) {
         std::thread::spawn(move || crate::mock::run(cmd_rx, ev_tx, ctx));
-        Core::from_parts(cmd_tx, ev_rx, true)
+        Core::from_parts(cmd_tx, ev_rx)
     } else {
         std::thread::spawn(move || manager(cmd_rx, ev_tx, ctx));
-        Core::from_parts(cmd_tx, ev_rx, false)
+        Core::from_parts(cmd_tx, ev_rx)
     }
 }
 

@@ -350,3 +350,70 @@ pub fn gap(ui: &mut Ui, px: f32) {
 pub fn v2(x: f32, y: f32) -> Vec2 {
     vec2(x, y)
 }
+
+/// A pill whose label has its own colour (e.g. DANGER_TEXT for "Delete").
+pub fn pill_button_tinted(ui: &mut Ui, text: &str, tint: Color32) -> Response {
+    pill(ui, text, white(BUTTON_ALPHA), white(BUTTON_HOT_ALPHA), tint)
+}
+
+/// A pill that shows a choice: lifted (RAISED_HOT) when selected.
+pub fn pill_choice(ui: &mut Ui, text: &str, selected: bool) -> Response {
+    let (fill, fg) = if selected { (RAISED_HOT, grey(255)) } else { (white(BUTTON_ALPHA), text_body()) };
+    pill(ui, text, fill, if selected { RAISED_HOT } else { white(BUTTON_HOT_ALPHA) }, fg)
+}
+
+/// A round colour swatch; a ring marks the selected one.
+pub fn swatch(ui: &mut Ui, colour: Color32, selected: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    let r = if resp.hovered() { 12.0 } else { 11.0 };
+    if selected {
+        ui.painter().circle_stroke(rect.center(), 15.0, Stroke::new(2.0, grey(GREY_BODY)));
+    }
+    ui.painter().circle_filled(rect.center(), r, colour);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A modal card centred over a scrim. Returns true if the scrim was clicked
+/// or Escape pressed (the caller closes the modal).
+pub fn modal(ctx: &Context, id: &str, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    let mut dismissed = scrim(ctx, &format!("{id}-scrim"));
+    egui::Area::new(Id::unique((id, "card")))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(CARD)
+                .corner_radius(radius(R_CARD))
+                .stroke(edge())
+                .shadow(ui.visuals().window_shadow)
+                .inner_margin(Margin::same(24))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    add(ui);
+                });
+        });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        dismissed = true;
+    }
+    dismissed
+}
+
+/// A passing message at the bottom right, on MENU.
+pub fn toast(ctx: &Context, id: &str, text: &str, is_error: bool) {
+    egui::Area::new(Id::unique((id, "toast")))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(MENU)
+                .corner_radius(radius(R_MENU))
+                .stroke(edge())
+                .shadow(ui.visuals().popup_shadow)
+                .inner_margin(Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    let c = if is_error { DANGER_TEXT } else { text_body() };
+                    ui.label(RichText::new(text).size(TEXT_BODY).color(c));
+                });
+        });
+}

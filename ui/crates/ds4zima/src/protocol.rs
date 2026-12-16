@@ -1,4 +1,5 @@
 //! Message types of the core <-> UI pipe protocol v1 (docs/zima/api.md).
+#![allow(dead_code)]
 //! One JSON object per line, `t` is the type, requests carry `id`.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
