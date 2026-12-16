@@ -4,7 +4,7 @@
 use crate::protocol::{Event, Req, Request, CLIENT, PROTO};
 use eframe::egui::Context;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 #[cfg(windows)]
 use std::sync::Arc;
@@ -87,10 +87,30 @@ pub fn spawn(ctx: &Context, mock: bool) -> Core {
 
 /// Where the core lives: `DS4ZIMA_CORE_DIR`, else `../core` next to the exe.
 pub fn core_dir(env: Option<String>, exe: Option<PathBuf>) -> Option<PathBuf> {
+    core_dir_with(env, exe, |p| p.is_file())
+}
+
+/// Where the core lives: `DS4ZIMA_CORE_DIR` if set, else the first of
+/// `core\` or `out\core\` (a source checkout) that holds DS4Windows.exe,
+/// beside the UI exe or in any of its five nearest parent folders.
+pub fn core_dir_with(
+    env: Option<String>,
+    exe: Option<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     if let Some(d) = env.filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d));
     }
-    Some(exe?.parent()?.join("..").join("core"))
+    let start = exe?.parent()?.to_path_buf();
+    for dir in start.ancestors().take(6) {
+        for sub in [["core"].as_slice(), ["out", "core"].as_slice()] {
+            let cand = sub.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
+            if exists(&cand.join("DS4Windows.exe")) {
+                return Some(cand);
+            }
+        }
+    }
+    None
 }
 
 /// Retries `open` until it works or `timeout` passes; calls `launch` once
@@ -312,7 +332,12 @@ mod winpipe {
 
     pub fn launch(dir: Option<&Path>) -> io::Result<()> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let dir = dir.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no core folder"))?;
+        let dir = dir.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "DS4Windows.exe not found in core\\ or out\\core\\ near DS4Zima.exe; set DS4ZIMA_CORE_DIR",
+            )
+        })?;
         std::process::Command::new(dir.join("DS4Windows.exe"))
             .args(["--headless", "--exit-with-ui"])
             .current_dir(dir)
@@ -364,9 +389,19 @@ mod tests {
     #[test]
     fn core_dir_prefers_env() {
         assert_eq!(core_dir(Some("C:/x".into()), None), Some(PathBuf::from("C:/x")));
-        let d = core_dir(None, Some(PathBuf::from("/a/b/DS4Zima.exe"))).unwrap();
-        assert!(d.ends_with("core") && d.starts_with("/a/b"));
         assert_eq!(core_dir(Some(String::new()), None), None);
+        // packaged: core\ beside the exe
+        let d = core_dir_with(None, Some(PathBuf::from("/a/b/DS4Zima.exe")), |p| {
+            p == Path::new("/a/b/core/DS4Windows.exe")
+        });
+        assert_eq!(d, Some(PathBuf::from("/a/b/core")));
+        // source checkout: ui/target/release/DS4Zima.exe -> out/core
+        let d = core_dir_with(None, Some(PathBuf::from("/s/ui/target/release/DS4Zima.exe")), |p| {
+            p == Path::new("/s/out/core/DS4Windows.exe")
+        });
+        assert_eq!(d, Some(PathBuf::from("/s/out/core")));
+        // nothing found
+        assert_eq!(core_dir_with(None, Some(PathBuf::from("/x/DS4Zima.exe")), |_| false), None);
     }
 
     #[test]
