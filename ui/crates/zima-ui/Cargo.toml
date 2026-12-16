@@ -1,0 +1,10 @@
+[package]
+name = "zima-ui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"

@@ -1,0 +1,15 @@
+[package]
+name = "ds4zima"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "DS4Zima"
+path = "src/main.rs"
+
+[dependencies]
+zima-ui = { path = "../zima-ui" }
+eframe = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+dirs = "6"

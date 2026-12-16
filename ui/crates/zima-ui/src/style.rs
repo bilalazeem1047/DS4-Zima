@@ -1,0 +1,352 @@
+//! Applies the theme to an egui context and offers the small widgets the
+//! pages are built from.
+use crate::theme::*;
+use eframe::egui::{
+    self, epaint::Shadow, vec2, Align2, Color32, Context, CornerRadius, FontFamily, FontId, Frame, Id, Margin,
+    Rect, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2,
+};
+use std::{fmt::Debug, hash::Hash};
+
+/// A radius from the theme as egui's integer corner radius.
+pub fn radius(r: f32) -> CornerRadius {
+    CornerRadius::same(r.round() as u8)
+}
+
+/// White at the given alpha (the theme's overlay colour for edges and buttons).
+pub fn white(alpha: u8) -> Color32 {
+    Color32::from_white_alpha(alpha)
+}
+
+pub fn edge() -> Stroke {
+    Stroke::new(1.0, white(EDGE_ALPHA as u8))
+}
+
+pub fn grey(level: u8) -> Color32 {
+    Color32::from_gray(level)
+}
+
+pub fn text_body() -> Color32 {
+    grey(GREY_BODY)
+}
+pub fn text_second() -> Color32 {
+    grey(GREY_SECOND)
+}
+pub fn text_faint() -> Color32 {
+    grey(GREY_FAINT)
+}
+
+/// The accent the style was last applied with.
+pub fn accent_of(ui: &Ui) -> Color32 {
+    ui.visuals().selection.stroke.color
+}
+
+pub fn scrim_color() -> Color32 {
+    Color32::from_black_alpha(SCRIM_ALPHA as u8)
+}
+
+/// Sets dark visuals, spacing and text styles from the theme.
+pub fn apply(ctx: &Context, accent: Color32) {
+    let mut style = (*ctx.global_style()).clone();
+    let v = &mut style.visuals;
+    *v = egui::Visuals::dark();
+    v.panel_fill = CHROME;
+    v.window_fill = CARD;
+    v.window_stroke = edge();
+    v.window_corner_radius = radius(R_CARD);
+    v.menu_corner_radius = radius(R_MENU);
+    v.window_shadow = Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(90) };
+    v.popup_shadow = v.window_shadow;
+    v.extreme_bg_color = RAISED;
+    v.faint_bg_color = ROW;
+    v.warn_fg_color = WARN;
+    v.error_fg_color = DANGER_TEXT;
+    v.hyperlink_color = accent;
+    v.selection.bg_fill = accent.gamma_multiply(0.35);
+    v.selection.stroke = Stroke::new(1.0, accent);
+    v.slider_trailing_fill = true;
+    for (w, fill, fg) in [
+        (&mut v.widgets.noninteractive, CARD, GREY_BODY),
+        (&mut v.widgets.inactive, RAISED, GREY_BODY),
+        (&mut v.widgets.hovered, RAISED_HOT, 255),
+        (&mut v.widgets.active, RAISED_HOT, 255),
+        (&mut v.widgets.open, RAISED_HOT, 255),
+    ] {
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.bg_stroke = Stroke::NONE;
+        w.fg_stroke = Stroke::new(1.0, grey(fg));
+        w.corner_radius = radius(R_CONTROL);
+        w.expansion = 0.0;
+    }
+    v.widgets.noninteractive.bg_stroke = Stroke::NONE;
+
+    style.spacing.item_spacing = vec2(8.0, 8.0);
+    style.spacing.button_padding = vec2(12.0, 4.0);
+    style.spacing.interact_size = vec2(40.0, 32.0);
+    style.spacing.window_margin = Margin::same(16);
+    style.spacing.menu_margin = Margin::same(8);
+    style.spacing.scroll.bar_width = 6.0;
+    style.spacing.scroll.floating = true;
+    style.spacing.scroll.floating_width = 4.0;
+    style.spacing.scroll.floating_allocated_width = 6.0;
+    style.spacing.combo_height = 320.0;
+
+    let prop = |s: f32| FontId::new(s, FontFamily::Proportional);
+    style.text_styles = [
+        (TextStyle::Small, prop(TEXT_CAPTION)),
+        (TextStyle::Body, prop(TEXT_BODY)),
+        (TextStyle::Button, prop(TEXT_BODY)),
+        (TextStyle::Heading, prop(TEXT_TITLE)),
+        (TextStyle::Monospace, FontId::new(TEXT_NOTE, FontFamily::Monospace)),
+    ]
+    .into();
+    ctx.set_global_style(style);
+}
+
+/// A page title (32 px, like ZimaView's People page).
+pub fn page_title(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(32.0).color(grey(255)));
+}
+
+pub fn section_title(ui: &mut Ui, text: &str) {
+    ui.add_space(8.0);
+    ui.label(RichText::new(text).size(TEXT_SUBTITLE).color(text_second()));
+    ui.add_space(4.0);
+}
+
+pub fn caption(text: &str) -> RichText {
+    RichText::new(text).size(TEXT_NOTE).color(text_faint())
+}
+
+pub fn secondary(text: &str) -> RichText {
+    RichText::new(text).size(TEXT_BODY).color(text_second())
+}
+
+/// A card: CARD fill, R_CARD corners, a 1 px white edge.
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    Frame::new()
+        .fill(CARD)
+        .corner_radius(radius(R_CARD))
+        .stroke(edge())
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+}
+
+fn pill(ui: &mut Ui, text: &str, fill: Color32, hot: Color32, fg: Color32) -> Response {
+    let font = FontId::new(TEXT_BODY, FontFamily::Proportional);
+    let enabled = ui.is_enabled();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, fg);
+    let size = vec2(galley.size().x + 24.0, 32.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if resp.is_pointer_button_down_on() || resp.hovered() { hot } else { fill };
+    ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
+    let fg = if enabled { fg } else { text_faint() };
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// A plain pill button (white at BUTTON_ALPHA, more when hot).
+pub fn pill_button(ui: &mut Ui, text: &str) -> Response {
+    pill(ui, text, white(BUTTON_ALPHA), white(BUTTON_HOT_ALPHA), text_body())
+}
+
+/// A pill button filled with the accent colour (the one main action).
+pub fn accent_button(ui: &mut Ui, text: &str) -> Response {
+    let a = accent_of(ui);
+    pill(ui, text, a.gamma_multiply(0.85), a, CHROME)
+}
+
+/// A button that deletes or can't be undone.
+pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
+    pill(ui, text, DANGER, DANGER_HOT, grey(255))
+}
+
+/// A toggle: accent when on, OFF when off, animated.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+    let accent = accent_of(ui);
+    let mut track = OFF.lerp_to_gamma(accent, t);
+    if resp.hovered() {
+        track = track.gamma_multiply(1.15);
+    }
+    ui.painter().rect_filled(rect, rect.height() / 2.0, track);
+    let r = rect.height() / 2.0 - 4.0;
+    let x = egui::lerp((rect.left() + 4.0 + r)..=(rect.right() - 4.0 - r), t);
+    let knob = if *on { CHROME } else { grey(GREY_BODY) };
+    ui.painter().circle_filled(egui::pos2(x, rect.center().y), r, knob);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A switch with a label on its right.
+pub fn labeled_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    ui.horizontal(|ui| {
+        let r = switch(ui, on);
+        ui.label(RichText::new(label).color(text_body()));
+        r
+    })
+    .inner
+}
+
+/// A row in the sidebar: icon glyph, label, accent bar when selected.
+pub fn sidebar_item(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let fill = match (selected, resp.hovered()) {
+        (true, true) => RAISED_HOT,
+        (true, false) => RAISED,
+        (false, true) => RAISED,
+        (false, false) => Color32::TRANSPARENT,
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, radius(R_CONTROL), fill);
+    let accent = accent_of(ui);
+    if selected {
+        let bar = Rect::from_center_size(egui::pos2(rect.left() + 2.0, rect.center().y), vec2(4.0, 16.0));
+        p.rect_filled(bar, 2.0, accent);
+    }
+    let fg = if selected { grey(255) } else { text_body() };
+    let ic = if selected { accent } else { text_second() };
+    p.text(egui::pos2(rect.left() + 20.0, rect.center().y), Align2::CENTER_CENTER, icon, FontId::proportional(TEXT_SUBTITLE), ic);
+    p.text(egui::pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(TEXT_LABEL), fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A small battery: outline, fill by level, accent when charging.
+pub fn battery(ui: &mut Ui, percent: u8, charging: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 16.0), Sense::hover());
+    let p = ui.painter();
+    let body = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(24.0, 12.0));
+    p.rect_stroke(body, 3.0, Stroke::new(1.0, text_faint()), StrokeKind::Inside);
+    p.rect_filled(Rect::from_center_size(egui::pos2(rect.right() - 1.0, rect.center().y), vec2(2.0, 6.0)), 1.0, text_faint());
+    let colour = if charging {
+        accent_of(ui)
+    } else if percent <= 10 {
+        DANGER_TEXT
+    } else if percent <= 20 {
+        WARN
+    } else {
+        text_body()
+    };
+    let w = (body.width() - 4.0) * (percent.min(100) as f32 / 100.0);
+    if w > 0.5 {
+        let fill = Rect::from_min_size(body.min + vec2(2.0, 2.0), vec2(w, body.height() - 4.0));
+        p.rect_filled(fill, 1.5, colour);
+    }
+    resp
+}
+
+/// The page cross-fade: returns the opacity (0..1) to give `ui.set_opacity`.
+/// Restarts from 0 whenever `page` changes.
+pub fn page_fade(ctx: &Context, page: impl Hash + Debug) -> f32 {
+    let key = Id::unique("zima-page-fade");
+    let h = Id::unique(&page);
+    let last: Option<Id> = ctx.data_mut(|d| d.get_temp(key));
+    let anim = key.with("v");
+    if last != Some(h) {
+        ctx.data_mut(|d| d.insert_temp(key, h));
+        ctx.animate_value_with_time(anim, 0.0, 0.0);
+    }
+    ctx.animate_value_with_time(anim, 1.0, 0.16)
+}
+
+/// A single-line text field on a RAISED surface; the edge turns accent on focus.
+pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    let accent = accent_of(ui);
+    let inner = Frame::new()
+        .fill(RAISED)
+        .corner_radius(radius(R_CONTROL))
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .hint_text(RichText::new(hint).color(text_faint()))
+                    .frame(Frame::NONE)
+                    .desired_width(width - 24.0)
+                    .margin(Margin::ZERO),
+            )
+        });
+    let r = inner.inner;
+    if r.has_focus() {
+        ui.painter().rect_stroke(inner.response.rect, radius(R_CONTROL), Stroke::new(1.0, accent), StrokeKind::Inside);
+    }
+    r
+}
+
+/// A drop-down: a RAISED button showing `selected`, a MENU popup of options.
+/// Returns the index the user picked this frame.
+pub fn dropdown(ui: &mut Ui, id: impl Hash + Debug, selected: &str, options: &[String], width: f32) -> Option<usize> {
+    let id = ui.make_persistent_id(id);
+    let font = FontId::proportional(TEXT_BODY);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), id.with("pop"));
+    let fill = if resp.hovered() || open { RAISED_HOT } else { RAISED };
+    let p = ui.painter();
+    p.rect_filled(rect, radius(R_CONTROL), fill);
+    let mid = rect.center().y;
+    let clip = Rect::from_min_max(rect.min, egui::pos2(rect.right() - 28.0, rect.max.y));
+    p.with_clip_rect(clip).text(egui::pos2(rect.left() + 12.0, mid), Align2::LEFT_CENTER, selected, font, text_body());
+    p.text(egui::pos2(rect.right() - 16.0, mid), Align2::CENTER_CENTER, "⌄", FontId::proportional(TEXT_LABEL), text_second());
+    let mut picked = None;
+    let frame = Frame::new()
+        .fill(MENU)
+        .corner_radius(radius(R_MENU))
+        .stroke(edge())
+        .inner_margin(Margin::same(4))
+        .shadow(ui.visuals().popup_shadow);
+    egui::Popup::menu(&resp)
+        .id(id.with("pop"))
+        .width(width)
+        .frame(frame)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                for (i, o) in options.iter().enumerate() {
+                    let (r, rr) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                    if rr.hovered() {
+                        ui.painter().rect_filled(r, radius(R_CONTROL), RAISED_HOT);
+                    } else if o == selected {
+                        ui.painter().rect_filled(r, radius(R_CONTROL), RAISED);
+                    }
+                    let c = if o == selected { accent_of(ui) } else { text_body() };
+                    ui.painter().text(egui::pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, o, FontId::proportional(TEXT_BODY), c);
+                    if rr.clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        });
+    picked
+}
+
+/// A dimmed backdrop behind a modal card; returns true if the scrim was clicked.
+pub fn scrim(ctx: &Context, id: &str) -> bool {
+    let area = egui::Area::new(Id::unique(id))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::Pos2::ZERO)
+        .show(ctx, |ui| {
+            let screen = ctx.content_rect();
+            ui.painter().rect_filled(screen, 0.0, scrim_color());
+            ui.allocate_rect(screen, Sense::click())
+        });
+    area.inner.clicked()
+}
+
+/// Space helper so pages can speak in multiples of 4.
+pub fn gap(ui: &mut Ui, px: f32) {
+    ui.add_space(px);
+}
+
+pub fn v2(x: f32, y: f32) -> Vec2 {
+    vec2(x, y)
+}
