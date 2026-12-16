@@ -16,6 +16,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+using DS4WinWPF.DS4Control.Zima;
 using NLog;
 using System;
 using System.Collections.Generic;
@@ -103,6 +104,8 @@ namespace DS4WinWPF
         private int startupFailureShown;
         private bool exitApp;
         private volatile bool headlessMode;
+        private HeadlessHost headlessHost;
+        private ZimaPipeServer zimaPipeServer;
         private Thread testThread;
         private bool exitComThread = false;
         private const string SingleAppComEventName = "{a52b5b20-d9ee-4f32-8518-307fa14aa0c6}";
@@ -562,23 +565,44 @@ namespace DS4WinWPF
             StartupDiag(logger, "LoadLinkedProfiles begin");
             DS4Windows.Global.LoadLinkedProfiles();
             StartupDiag(logger, "LoadLinkedProfiles end");
-            StartupDiag(logger, "MainWindow ctor begin");
-            DS4Forms.MainWindow window = new DS4Forms.MainWindow(parser);
-            StartupDiag(logger, "MainWindow ctor end");
-            MainWindow = window;
-            window.IsInitialShow = true;
-            StartupDiag(logger, "MainWindow.Show begin");
-            window.Show();
-            StartupDiag(logger, "MainWindow.Show end");
-            window.IsInitialShow = false;
+            DS4Forms.MainWindow window = null;
+            if (parser.Headless)
+            {
+                // DS4 Zima: no window and no tray icon. HeadlessHost does what
+                // MainWindow does to keep the service running (device-change
+                // notifications, hot-plug, power events, swipe/auto profiles).
+                StartupDiag(logger, "HeadlessHost.Initialize begin");
+                headlessHost = new HeadlessHost(rootHub, parser);
+                headlessHost.FatalError += message =>
+                {
+                    logger.Fatal(message);
+                    LogManager.Flush(TimeSpan.FromSeconds(1));
+                    Dispatcher.BeginInvoke((Action)(() => Current.Shutdown(1)));
+                };
+                headlessHost.Initialize();
+                StartupDiag(logger, "HeadlessHost.Initialize end");
+                logger.Info("Running headless (no window, no tray icon).");
+            }
+            else
+            {
+                StartupDiag(logger, "MainWindow ctor begin");
+                window = new DS4Forms.MainWindow(parser);
+                StartupDiag(logger, "MainWindow ctor end");
+                MainWindow = window;
+                window.IsInitialShow = true;
+                StartupDiag(logger, "MainWindow.Show begin");
+                window.Show();
+                StartupDiag(logger, "MainWindow.Show end");
+                window.IsInitialShow = false;
 
-            // Set up hooks for IPC command calls
-            HwndSource source = PresentationSource.FromVisual(window) as HwndSource;
-            StartupDiag(logger, "CreateIPCClassNameMMF begin");
-            CreateIPCClassNameMMF(source.Handle);
-            StartupDiag(logger, "CreateIPCClassNameMMF end");
+                // Set up hooks for IPC command calls
+                HwndSource source = PresentationSource.FromVisual(window) as HwndSource;
+                StartupDiag(logger, "CreateIPCClassNameMMF begin");
+                CreateIPCClassNameMMF(source.Handle);
+                StartupDiag(logger, "CreateIPCClassNameMMF end");
 
-            window.CheckMinStatus();
+                window.CheckMinStatus();
+            }
 
             bool runningAsAdmin = DS4Windows.Global.IsAdministrator();
             rootHub.LogDebug($"Running as {(runningAsAdmin ? "Admin" : "User")}");
@@ -593,9 +617,26 @@ namespace DS4WinWPF
             StartupDiag(logger, "LoadPermanentSlotsConfig begin");
             rootHub.LoadPermanentSlotsConfig();
             StartupDiag(logger, "LoadPermanentSlotsConfig end");
-            StartupDiag(logger, "MainWindow.LateChecks begin");
-            window.LateChecks(parser, controllerPrerequisitesReady);
-            StartupDiag(logger, "MainWindow.LateChecks returned");
+            if (window != null)
+            {
+                StartupDiag(logger, "MainWindow.LateChecks begin");
+                window.LateChecks(parser, controllerPrerequisitesReady);
+                StartupDiag(logger, "MainWindow.LateChecks returned");
+            }
+            else
+            {
+                StartupDiag(logger, "HeadlessHost.Start begin");
+                headlessHost.Start(controllerPrerequisitesReady);
+                zimaPipeServer = new ZimaPipeServer(rootHub, headlessHost,
+                    parser.ExitWithUi,
+                    () => Dispatcher.BeginInvoke((Action)(() =>
+                    {
+                        logger.Info("Last UI client disconnected; exiting (--exit-with-ui).");
+                        Current.Shutdown();
+                    })));
+                zimaPipeServer.Start();
+                StartupDiag(logger, "HeadlessHost.Start returned");
+            }
 
             if (DS4Windows.PortableBrokerContext.IsActive)
             {
@@ -1090,6 +1131,13 @@ namespace DS4WinWPF
                 }
             }
 
+            if (target == null && headlessMode)
+            {
+                // Headless core: there is no window to bring forward.
+                logHolder?.Logger?.Info("A second DS4Windows launch was ignored; the headless core is already running.");
+                return;
+            }
+
             if (target == null)
             {
                 // Startup has the single-instance handle but has not produced
@@ -1352,6 +1400,17 @@ namespace DS4WinWPF
             {
                 logHolder?.Logger?.Warn(ex,
                     "Could not stop power notifications during application shutdown");
+            }
+
+            try
+            {
+                zimaPipeServer?.Dispose();
+                headlessHost?.PrepareForShutdown();
+            }
+            catch (Exception ex)
+            {
+                logHolder?.Logger?.Warn(ex,
+                    "Could not stop the headless host during application shutdown");
             }
 
             bool shutdownTimedOut = false;
