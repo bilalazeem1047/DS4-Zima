@@ -41,6 +41,28 @@ namespace DS4WinWPF
             return string.Empty;
         }
 
+        /// <summary>
+        /// Writes the complete exception text (type, message, stack and inner
+        /// exceptions) to the NLog log and flushes it synchronously. The
+        /// default log layout omits exceptions, so the text goes in the
+        /// message. Never throws; this runs on crashing threads.
+        /// </summary>
+        internal static void LogCrash(NLog.Logger logger, Exception exception,
+            string phase, bool fatal = true)
+        {
+            try
+            {
+                if (logger == null) return;
+                string text = $"{phase}: {exception}";
+                if (fatal) logger.Fatal(text); else logger.Error(text);
+                NLog.LogManager.Flush(TimeSpan.FromSeconds(2));
+            }
+            catch
+            {
+                // The crash handler must not throw while the process is dying.
+            }
+        }
+
         internal static string BuildUserMessage(string logPath)
         {
             const string introduction =

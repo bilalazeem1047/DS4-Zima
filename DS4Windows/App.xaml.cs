@@ -102,6 +102,7 @@ namespace DS4WinWPF
         private int shutdownStarted;
         private int startupFailureShown;
         private bool exitApp;
+        private volatile bool headlessMode;
         private Thread testThread;
         private bool exitComThread = false;
         private const string SingleAppComEventName = "{a52b5b20-d9ee-4f32-8518-307fa14aa0c6}";
@@ -120,9 +121,13 @@ namespace DS4WinWPF
             // Install the safety net before configuration discovery, service
             // construction, or logger setup. Failures in those phases used to
             // terminate the WinExe without a console, dialog, or diagnostic file.
+            headlessMode = Array.Exists(e.Args,
+                arg => arg is "--headless" or "-headless");
             DispatcherUnhandledException += App_DispatcherUnhandledException;
             AppDomain.CurrentDomain.UnhandledException +=
                 CurrentDomain_UnhandledException;
+            TaskScheduler.UnobservedTaskException +=
+                TaskScheduler_UnobservedTaskException;
 
             try
             {
@@ -454,7 +459,7 @@ namespace DS4WinWPF
             logHolder = new LoggerHolder(rootHub);
             Logger logger = logHolder.Logger;
             string version = DS4Windows.Global.exeDisplayVersion;
-            logger.Info($"DS4Windows version {version}{DS4Windows.Global.ForkLogSuffix}");
+            logger.Info($"DS4Windows version {version}{DS4Windows.Global.ZimaVersionSuffix}{DS4Windows.Global.ForkLogSuffix}");
             logger.Info($".NET runtime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}");
             logger.Info($"DS4Windows exe file: {DS4Windows.Global.exeFileName}");
             logger.Info($"DS4Windows Assembly Architecture: {(Environment.Is64BitProcess ? "x64" : "x86")}");
@@ -718,7 +723,17 @@ namespace DS4WinWPF
                 new InvalidOperationException(
                     $"Unhandled non-Exception object: {e.ExceptionObject}");
             Logger logger = logHolder?.Logger;
-            if (MainWindow == null)
+            StartupFailureReporter.LogCrash(logger, exception,
+                $"Unhandled exception (terminating={e.IsTerminating})");
+            if (headlessMode)
+            {
+                // No window to show a dialog from; the NLog entry above is the
+                // user-visible record. Keep the file fallback too.
+                StartupFailureReporter.Write(exception,
+                    "headless unhandled exception",
+                    DS4Windows.Global.appdatapath);
+            }
+            else if (MainWindow == null)
             {
                 // Do not marshal synchronously to the dispatcher here. During
                 // ControlService construction the UI thread is intentionally
@@ -727,13 +742,7 @@ namespace DS4WinWPF
                 ReportStartupFailure(exception,
                     "background startup thread");
             }
-            else if (logger != null)
-            {
-                logger.Error(exception,
-                    $"Unhandled application exception: {exception.Message}");
-                LogManager.Flush(TimeSpan.FromSeconds(1));
-            }
-            else
+            else if (logger == null)
             {
                 StartupFailureReporter.Write(exception,
                     "background startup thread",
@@ -777,8 +786,20 @@ namespace DS4WinWPF
             return result;
         }
 
+        private void TaskScheduler_UnobservedTaskException(object sender,
+            UnobservedTaskExceptionEventArgs e)
+        {
+            // Not fatal on .NET Core, but a faulted fire-and-forget task is a
+            // real bug; record the whole exception tree instead of losing it.
+            StartupFailureReporter.LogCrash(logHolder?.Logger, e.Exception,
+                "Unobserved task exception", fatal: false);
+            e.SetObserved();
+        }
+
         private void App_DispatcherUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
         {
+            StartupFailureReporter.LogCrash(logHolder?.Logger, e.Exception,
+                "Unhandled WPF dispatcher exception");
             ReportStartupFailure(e.Exception, "WPF dispatcher");
             e.Handled = true;
             Current.Shutdown(1);
@@ -788,9 +809,8 @@ namespace DS4WinWPF
         {
             try
             {
-                logHolder?.Logger?.Fatal(exception,
+                StartupFailureReporter.LogCrash(logHolder?.Logger, exception,
                     $"DS4Windows failed during {phase}");
-                LogManager.Flush(TimeSpan.FromSeconds(1));
             }
             catch { }
 
@@ -801,6 +821,7 @@ namespace DS4WinWPF
                 return;
             }
 
+            if (headlessMode) return;
             try
             {
                 MessageBox.Show(

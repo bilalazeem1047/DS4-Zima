@@ -24,6 +24,8 @@ namespace DS4WinWPF
     public class ArgumentParser
     {
         private bool mini;
+        private bool headless;
+        private bool exitWithUi;
         private bool stop;
         private bool driverinstall;
         private bool reenableDevice;
@@ -37,6 +39,10 @@ namespace DS4WinWPF
             new Dictionary<string, string>();
 
         public bool Mini { get => mini; }
+        /// <summary>Run the controller service with no window and no tray icon (DS4 Zima).</summary>
+        public bool Headless { get => headless; }
+        /// <summary>Headless only: exit a few seconds after the last pipe client disconnects.</summary>
+        public bool ExitWithUi { get => exitWithUi; }
         public bool Stop { get => stop; }
         public bool Driverinstall { get => driverinstall; }
         public bool ReenableDevice { get => reenableDevice; }
@@ -84,6 +90,16 @@ namespace DS4WinWPF
 
                     case "-m":
                         mini = true;
+                        break;
+
+                    case "--headless":
+                    case "-headless":
+                        headless = true;
+                        break;
+
+                    case "--exit-with-ui":
+                    case "-exit-with-ui":
+                        exitWithUi = true;
                         break;
 
                     case "command":
