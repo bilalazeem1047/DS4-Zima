@@ -710,7 +710,6 @@ namespace DS4Windows
         internal const string ForkLogSuffix = " (Pav-Osmolski fork)";
         /// <summary>DS4 Zima build marker appended to the reported version string (assembly version is unchanged).</summary>
         internal const string ZimaVersionSuffix = "-zima.1";
-        internal static string ZimaVersion => exeDisplayVersion + ZimaVersionSuffix;
 
         public static string exeDisplayVersion = string.IsNullOrWhiteSpace(fileVersion.ProductVersion) ?
             exeversion : fileVersion.ProductVersion;

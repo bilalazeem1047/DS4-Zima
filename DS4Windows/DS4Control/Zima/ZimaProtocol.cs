@@ -1,0 +1,196 @@
+using System;
+using System.Globalization;
+using System.Text.Json.Nodes;
+using DS4Windows;
+using DS4Windows.InputDevices;
+
+namespace DS4WinWPF.DS4Control.Zima
+{
+    /// <summary>
+    /// Pure mapping helpers between DS4Windows runtime types and the DS4 Zima
+    /// pipe protocol (docs/zima/api.md). No I/O and no WPF types, so the
+    /// message shapes can be unit tested.
+    /// </summary>
+    internal static class ZimaProtocol
+    {
+        internal const int ProtocolVersion = 1;
+        internal const string PipeName = "ds4zima-v1";
+
+        /// <summary>Core version reported in the handshake, e.g. 5.0.102-zima.1.</summary>
+        internal static string CoreVersion()
+        {
+            string version = Global.exeDisplayVersion ?? string.Empty;
+            int metadata = version.IndexOf('+');
+            if (metadata >= 0) version = version.Substring(0, metadata);
+            return version + Global.ZimaVersionSuffix;
+        }
+
+        /// <summary>
+        /// Maps an internal input device type to the protocol <c>kind</c> enum.
+        /// </summary>
+        internal static string KindFor(InputDeviceType type) => type switch
+        {
+            InputDeviceType.DS4 => "DS4",
+            InputDeviceType.DualSense => "DualSense",
+            InputDeviceType.JoyConL => "JoyConL",
+            InputDeviceType.JoyConR => "JoyConR",
+            InputDeviceType.JoyConGrip => "JoyConPair",
+            InputDeviceType.SwitchPro => "SwitchPro",
+            InputDeviceType.DS3 => "DS3",
+            InputDeviceType.Switch2Pro => "Switch2Pro",
+            InputDeviceType.Switch2JoyConLeft => "JoyConL",
+            InputDeviceType.Switch2JoyConRight => "JoyConR",
+            InputDeviceType.Switch2JoyConJoined => "JoyConPair",
+            InputDeviceType.Switch2GameCube => "GameCube",
+            _ => "Other",
+        };
+
+        internal static string ConnectionName(ConnectionType type) => type switch
+        {
+            ConnectionType.BT => "BT",
+            ConnectionType.USB => "USB",
+            ConnectionType.SONYWA => "SONYWA",
+            _ => "USB",
+        };
+
+        /// <summary>
+        /// Protocol output type name: X360|DS4|DualSense|XboxOne|GenericJoystick|None
+        /// (plus Switch2Pro, GameCube and DS3 for the remaining VIIPER devices).
+        /// </summary>
+        internal static string OutputTypeName(OutContType type) => type.Normalize() switch
+        {
+            OutContType.ViiperX360 => "X360",
+            OutContType.ViiperDS4 => "DS4",
+            OutContType.ViiperDualSense => "DualSense",
+            OutContType.ViiperDualSenseEdge => "DualSense",
+            OutContType.ViiperXboxOne => "XboxOne",
+            OutContType.ViiperGenericJoystick => "GenericJoystick",
+            OutContType.ViiperSwitch2Pro => "Switch2Pro",
+            OutContType.ViiperGameCube => "GameCube",
+            OutContType.ViiperDS3 => "DS3",
+            _ => "None",
+        };
+
+        /// <summary>
+        /// Parses a protocol output type name. Returns false for unknown names.
+        /// "None" and "Empty" parse to <see cref="OutContType.None"/>.
+        /// </summary>
+        internal static bool TryParseOutputType(string name, out OutContType type)
+        {
+            switch (name)
+            {
+                case "X360": type = OutContType.ViiperX360; return true;
+                case "DS4": type = OutContType.ViiperDS4; return true;
+                case "DualSense": type = OutContType.ViiperDualSense; return true;
+                case "XboxOne": type = OutContType.ViiperXboxOne; return true;
+                case "GenericJoystick": type = OutContType.ViiperGenericJoystick; return true;
+                case "Switch2Pro": type = OutContType.ViiperSwitch2Pro; return true;
+                case "GameCube": type = OutContType.ViiperGameCube; return true;
+                case "DS3": type = OutContType.ViiperDS3; return true;
+                case "None":
+                case "Empty": type = OutContType.None; return true;
+                default: type = OutContType.None; return false;
+            }
+        }
+
+        /// <summary>
+        /// Packs button state in the documented bit order (bit 0 first):
+        /// Cross, Circle, Square, Triangle, L1, R1, L3, R3, Share, Options, PS,
+        /// Touch, DUp, DDown, DLeft, DRight, Mute, Capture, SL, SR.
+        /// </summary>
+        internal static uint PackButtons(DS4State s)
+        {
+            uint bits = 0;
+            void Set(int bit, bool value) { if (value) bits |= 1u << bit; }
+            Set(0, s.Cross);
+            Set(1, s.Circle);
+            Set(2, s.Square);
+            Set(3, s.Triangle);
+            Set(4, s.L1);
+            Set(5, s.R1);
+            Set(6, s.L3);
+            Set(7, s.R3);
+            Set(8, s.Share);
+            Set(9, s.Options);
+            Set(10, s.PS);
+            Set(11, s.TouchButton);
+            Set(12, s.DpadUp);
+            Set(13, s.DpadDown);
+            Set(14, s.DpadLeft);
+            Set(15, s.DpadRight);
+            Set(16, s.Mute);
+            Set(17, s.Capture);
+            Set(18, s.SideL);
+            Set(19, s.SideR);
+            return bits;
+        }
+
+        internal static JsonObject BuildInput(int index, DS4State s)
+        {
+            double pitch = 0, yaw = 0, roll = 0, ax = 0, ay = 0, az = 0;
+            SixAxis motion = s.Motion;
+            if (motion != null)
+            {
+                // Angular velocity in deg/s and acceleration in g.
+                pitch = Math.Round(motion.angVelPitch, 2);
+                yaw = Math.Round(motion.angVelYaw, 2);
+                roll = Math.Round(motion.angVelRoll, 2);
+                ax = Math.Round(motion.accelXG, 3);
+                ay = Math.Round(motion.accelYG, 3);
+                az = Math.Round(motion.accelZG, 3);
+            }
+
+            return new JsonObject
+            {
+                ["t"] = "input",
+                ["index"] = index,
+                ["lx"] = (int)s.LX,
+                ["ly"] = (int)s.LY,
+                ["rx"] = (int)s.RX,
+                ["ry"] = (int)s.RY,
+                ["l2"] = (int)s.L2,
+                ["r2"] = (int)s.R2,
+                ["buttons"] = (long)PackButtons(s),
+                ["gyro"] = new JsonArray { pitch, yaw, roll },
+                ["accel"] = new JsonArray { ax, ay, az },
+            };
+        }
+
+        internal static string ColorHex(byte r, byte g, byte b) =>
+            string.Create(CultureInfo.InvariantCulture, $"#{r:X2}{g:X2}{b:X2}");
+
+        internal static string LevelName(bool warning) => warning ? "warn" : "info";
+
+        internal static JsonObject BuildLog(DateTime time, bool warning, string msg) => new()
+        {
+            ["t"] = "log",
+            ["time"] = time.ToString("o", CultureInfo.InvariantCulture),
+            ["level"] = LevelName(warning),
+            ["msg"] = msg ?? string.Empty,
+        };
+
+        internal static JsonObject Ok(uint id, JsonObject extra = null)
+        {
+            JsonObject result = new() { ["t"] = "ok", ["id"] = (long)id };
+            if (extra != null)
+            {
+                foreach (var pair in extra)
+                {
+                    // Detach the node from its previous parent before reuse.
+                    result[pair.Key] = pair.Value?.DeepClone();
+                }
+            }
+
+            return result;
+        }
+
+        internal static JsonObject Err(uint? id, string code, string msg)
+        {
+            JsonObject result = new() { ["t"] = "err" };
+            if (id.HasValue) result["id"] = (long)id.Value;
+            result["code"] = code;
+            result["msg"] = msg ?? string.Empty;
+            return result;
+        }
+    }
+}

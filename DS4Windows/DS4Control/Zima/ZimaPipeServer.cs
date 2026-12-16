@@ -1,0 +1,1064 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using DS4Windows;
+
+namespace DS4WinWPF.DS4Control.Zima
+{
+    /// <summary>
+    /// DS4 Zima named-pipe server (docs/zima/api.md, protocol v1).
+    ///
+    /// Threading rules: controller, mapping and report threads never touch the
+    /// pipe. Service events only enqueue small items; a dedicated pump thread
+    /// turns them into JSON and hands them to the connected session through
+    /// bounded channels (DropOldest), so a slow or stalled client can lose
+    /// stale events but can never block the input path.
+    /// </summary>
+    internal sealed class ZimaPipeServer : IDisposable
+    {
+        private const int LogRingCapacity = 500;
+        private const int MaxLineChars = 16 * 1024 * 1024;
+        private const int InputIntervalMs = 17;      // <= 60 Hz
+        private const int DiffIntervalMs = 250;      // controllers event: max 4/s
+        private const int LinkIntervalMs = 2000;
+        private const int InputHeartbeatMs = 1000;
+        private static readonly TimeSpan ExitGrace = TimeSpan.FromSeconds(5);
+
+        private readonly ControlService service;
+        private readonly HeadlessHost host;
+        private readonly bool exitWithUi;
+        private readonly Action requestExit;
+        private readonly CancellationTokenSource cts = new();
+
+        private readonly object sessionLock = new();
+        private Session active;
+        private Timer exitTimer;
+        private bool disposed;
+
+        private readonly ConcurrentQueue<LogLine> pendingLogs = new();
+        private readonly Queue<LogLine> logRing = new();
+        private readonly object logRingLock = new();
+        private readonly ManualResetEventSlim clientReady = new(false);
+
+        private readonly Queue<DateTime>[] drops;
+        private readonly object dropLock = new();
+        private volatile bool runningDirty;
+        private volatile bool profilesDirty;
+
+        private string lastControllers = string.Empty;
+        private string lastSlots = string.Empty;
+        private string lastProfiles = string.Empty;
+        private readonly string[] lastInputKey = new string[Global.MAX_DS4_CONTROLLER_COUNT];
+        private readonly long[] lastInputSent = new long[Global.MAX_DS4_CONTROLLER_COUNT];
+
+        private Thread acceptThread;
+        private Thread pumpThread;
+
+        private readonly record struct LogLine(DateTime Time, bool Warning, string Message);
+
+        internal ZimaPipeServer(ControlService service, HeadlessHost host,
+            bool exitWithUi, Action requestExit)
+        {
+            this.service = service ?? throw new ArgumentNullException(nameof(service));
+            this.host = host ?? throw new ArgumentNullException(nameof(host));
+            this.exitWithUi = exitWithUi;
+            this.requestExit = requestExit;
+            drops = new Queue<DateTime>[Global.MAX_DS4_CONTROLLER_COUNT];
+            for (int i = 0; i < drops.Length; i++) drops[i] = new Queue<DateTime>();
+        }
+
+        // ---- Lifecycle ---------------------------------------------------------
+
+        internal void Start()
+        {
+            service.Debug += OnServiceLog;
+            AppLogger.GuiLog += OnGuiLog;
+            service.RunningChanged += OnRunningChanged;
+            service.RemovedController += OnControllerRemoved;
+
+            acceptThread = new Thread(() => AcceptLoopAsync().GetAwaiter().GetResult())
+            {
+                IsBackground = true,
+                Name = "Zima pipe accept",
+            };
+            pumpThread = new Thread(PumpLoop)
+            {
+                IsBackground = true,
+                Priority = ThreadPriority.BelowNormal,
+                Name = "Zima pipe pump",
+            };
+            acceptThread.Start();
+            pumpThread.Start();
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            service.Debug -= OnServiceLog;
+            AppLogger.GuiLog -= OnGuiLog;
+            service.RunningChanged -= OnRunningChanged;
+            service.RemovedController -= OnControllerRemoved;
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            Session current;
+            lock (sessionLock)
+            {
+                current = active;
+                exitTimer?.Dispose();
+                exitTimer = null;
+            }
+
+            current?.Close();
+            clientReady.Set();
+        }
+
+        // ---- Service event hooks (never block) --------------------------------
+
+        private void OnServiceLog(object sender, DebugEventArgs e) => EnqueueLog(e);
+        private void OnGuiLog(object sender, DebugEventArgs e) => EnqueueLog(e);
+
+        private void EnqueueLog(DebugEventArgs e)
+        {
+            if (e == null || e.Temporary || string.IsNullOrEmpty(e.Data)) return;
+            pendingLogs.Enqueue(new LogLine(e.Time, e.Warning, e.Data));
+            if (pendingLogs.Count > 4096)
+            {
+                pendingLogs.TryDequeue(out _);
+            }
+        }
+
+        private void OnRunningChanged(object sender, EventArgs e) => runningDirty = true;
+
+        private void OnControllerRemoved(ControlService sender, DS4Device device, int index)
+        {
+            if ((uint)index >= (uint)drops.Length) return;
+            lock (dropLock)
+            {
+                drops[index].Enqueue(DateTime.UtcNow);
+            }
+        }
+
+        // ---- Accept loop -------------------------------------------------------
+
+        private static NamedPipeServerStream CreatePipe(bool first)
+        {
+            SecurityIdentifier user = WindowsIdentity.GetCurrent().User ??
+                throw new InvalidOperationException("The current Windows account SID is unavailable.");
+            PipeSecurity security = new();
+            // Only the current user; nobody else (not even Everyone/Users) is granted access.
+            security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+            security.SetOwner(user);
+            PipeOptions options = PipeOptions.Asynchronous |
+                (first ? PipeOptions.FirstPipeInstance : PipeOptions.None);
+            return NamedPipeServerStreamAcl.Create(ZimaProtocol.PipeName, PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
+                options, 64 * 1024, 64 * 1024, security);
+        }
+
+        private async Task AcceptLoopAsync()
+        {
+            bool first = true;
+            while (!cts.IsCancellationRequested)
+            {
+                NamedPipeServerStream pipe = null;
+                try
+                {
+                    pipe = CreatePipe(first);
+                    first = false;
+                    await pipe.WaitForConnectionAsync(cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    pipe?.Dispose();
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    pipe?.Dispose();
+                    AppLogger.LogToGui("Zima pipe server error: " + ex.Message, true);
+                    try { await Task.Delay(1000, cts.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                    continue;
+                }
+
+                HandleConnection(pipe);
+            }
+        }
+
+        private void HandleConnection(NamedPipeServerStream pipe)
+        {
+            Session session = null;
+            lock (sessionLock)
+            {
+                if (active == null)
+                {
+                    session = new Session(pipe);
+                    active = session;
+                    exitTimer?.Dispose();
+                    exitTimer = null;
+                }
+            }
+
+            if (session == null)
+            {
+                _ = RejectBusyAsync(pipe);
+                return;
+            }
+
+            _ = RunSessionAsync(session);
+        }
+
+        private static async Task RejectBusyAsync(NamedPipeServerStream pipe)
+        {
+            try
+            {
+                using (pipe)
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes("{\"t\":\"busy\"}\n");
+                    using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(2));
+                    await pipe.WriteAsync(bytes, timeout.Token).ConfigureAwait(false);
+                    await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception)
+            {
+                // The rejected client went away; nothing else to do.
+            }
+        }
+
+        // ---- Session -----------------------------------------------------------
+
+        private sealed class Session
+        {
+            internal readonly NamedPipeServerStream Pipe;
+            internal readonly CancellationTokenSource Cts = new();
+            internal readonly SemaphoreSlim Wake = new(0);
+            // Replies are small and driven by client requests; never dropped.
+            internal readonly Channel<string> Replies = Channel.CreateUnbounded<string>(
+                new UnboundedChannelOptions { SingleReader = true });
+            // Events: bounded, oldest dropped so producers never wait.
+            internal readonly Channel<string> Events = Channel.CreateBounded<string>(
+                new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+            internal readonly Channel<string> Inputs = Channel.CreateBounded<string>(
+                new BoundedChannelOptions(64) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+            internal readonly bool[] Subscribed = new bool[Global.MAX_DS4_CONTROLLER_COUNT];
+            internal volatile bool Handshaken;
+            private int closed;
+
+            internal Session(NamedPipeServerStream pipe) { Pipe = pipe; }
+
+            internal bool IsSubscribed(int index) =>
+                (uint)index < (uint)Subscribed.Length && Volatile.Read(ref Subscribed[index]);
+
+            internal void SetSubscribed(int index, bool value) =>
+                Volatile.Write(ref Subscribed[index], value);
+
+            internal void Enqueue(Channel<string> channel, string message)
+            {
+                if (Volatile.Read(ref closed) != 0) return;
+                channel.Writer.TryWrite(message);
+                try { Wake.Release(); }
+                catch (ObjectDisposedException) { }
+            }
+
+            internal void Close()
+            {
+                if (Interlocked.Exchange(ref closed, 1) != 0) return;
+                try { Cts.Cancel(); } catch (ObjectDisposedException) { }
+                try { Pipe.Dispose(); } catch (Exception) { }
+            }
+        }
+
+        private async Task RunSessionAsync(Session session)
+        {
+            Task writer = Task.Run(() => WriterLoopAsync(session));
+            try
+            {
+                await ReaderLoopAsync(session).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+            {
+                // Client disconnected.
+            }
+            catch (Exception ex)
+            {
+                AppLogger.LogToGui("Zima pipe session failed: " + ex, true);
+            }
+            finally
+            {
+                session.Close();
+                try { await writer.ConfigureAwait(false); } catch (Exception) { }
+                OnSessionEnded(session);
+            }
+        }
+
+        private void OnSessionEnded(Session session)
+        {
+            lock (sessionLock)
+            {
+                if (!ReferenceEquals(active, session)) return;
+                active = null;
+                clientReady.Reset();
+                if (exitWithUi && !disposed)
+                {
+                    exitTimer?.Dispose();
+                    exitTimer = new Timer(_ =>
+                    {
+                        lock (sessionLock)
+                        {
+                            if (active != null || disposed) return;
+                        }
+
+                        requestExit?.Invoke();
+                    }, null, ExitGrace, Timeout.InfiniteTimeSpan);
+                }
+            }
+        }
+
+        private async Task WriterLoopAsync(Session s)
+        {
+            CancellationToken ct = s.Cts.Token;
+            try
+            {
+                using StreamWriter writer = new(s.Pipe, new UTF8Encoding(false), 4096, leaveOpen: true)
+                {
+                    NewLine = "\n",
+                    AutoFlush = false,
+                };
+                while (!ct.IsCancellationRequested)
+                {
+                    await s.Wake.WaitAsync(ct).ConfigureAwait(false);
+                    // Replies first, then events, then the (droppable) input stream.
+                    while (s.Replies.Reader.TryRead(out string msg) ||
+                           s.Events.Reader.TryRead(out msg) ||
+                           s.Inputs.Reader.TryRead(out msg))
+                    {
+                        await writer.WriteLineAsync(msg.AsMemory(), ct).ConfigureAwait(false);
+                        await writer.FlushAsync(ct).ConfigureAwait(false);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+            {
+                // Pipe closed; the reader loop ends the session.
+            }
+            finally
+            {
+                s.Close();
+            }
+        }
+
+        private async Task ReaderLoopAsync(Session s)
+        {
+            CancellationToken ct = s.Cts.Token;
+            using StreamReader reader = new(s.Pipe, new UTF8Encoding(false), false, 4096, leaveOpen: true);
+            while (!ct.IsCancellationRequested)
+            {
+                string line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                if (line == null) break;
+                if (line.Length == 0) continue;
+                if (line.Length > MaxLineChars) break;
+                await HandleLineAsync(s, line).ConfigureAwait(false);
+            }
+        }
+
+        // ---- Request handling --------------------------------------------------
+
+        private static string Str(JsonNode node)
+        {
+            return node is JsonValue v && v.TryGetValue(out string s) ? s : null;
+        }
+
+        private static bool TryInt(JsonNode node, out int value)
+        {
+            value = 0;
+            return node is JsonValue v && v.TryGetValue(out value);
+        }
+
+        private async Task HandleLineAsync(Session s, string line)
+        {
+            JsonObject request;
+            try
+            {
+                request = JsonNode.Parse(line) as JsonObject;
+            }
+            catch (JsonException)
+            {
+                request = null;
+            }
+
+            if (request == null)
+            {
+                Reply(s, ZimaProtocol.Err(null, "badjson", "Request is not a JSON object."));
+                return;
+            }
+
+            string type = Str(request["t"]);
+            uint? id = null;
+            if (request["id"] is JsonValue idValue && idValue.TryGetValue(out long rawId) &&
+                rawId >= 0 && rawId <= uint.MaxValue)
+            {
+                id = (uint)rawId;
+            }
+
+            if (type == null)
+            {
+                Reply(s, ZimaProtocol.Err(id, "badrequest", "Missing message type."));
+                return;
+            }
+
+            if (!id.HasValue)
+            {
+                Reply(s, ZimaProtocol.Err(null, "badrequest", "Missing request id."));
+                return;
+            }
+
+            try
+            {
+                if (!s.Handshaken && type != "hello")
+                {
+                    throw new ZimaException("nohello", "Send hello first.");
+                }
+
+                JsonObject extra = await DispatchAsync(s, type, request).ConfigureAwait(false);
+                Reply(s, ZimaProtocol.Ok(id.Value, extra));
+                if (type == "hello")
+                {
+                    s.Handshaken = true;
+                    SendInitialState(s);
+                    clientReady.Set();
+                }
+            }
+            catch (ZimaException ex)
+            {
+                Reply(s, ZimaProtocol.Err(id, ex.Code, ex.Message));
+            }
+            catch (Exception ex)
+            {
+                AppLogger.LogToGui($"Zima request '{type}' failed: {ex}", true);
+                Reply(s, ZimaProtocol.Err(id, "failed", ex.Message));
+            }
+        }
+
+        private void Reply(Session s, JsonObject message) =>
+            s.Enqueue(s.Replies, message.ToJsonString());
+
+        private int RequireIndex(JsonObject request)
+        {
+            if (!TryInt(request["index"], out int index) ||
+                index < 0 || index >= ControlService.CURRENT_DS4_CONTROLLER_LIMIT)
+            {
+                throw new ZimaException("badindex", "Controller index out of range.");
+            }
+
+            return index;
+        }
+
+        private DS4Device RequireDevice(int index)
+        {
+            DS4Device device = service.DS4Controllers[index];
+            if (device == null || device.IsRemoving)
+            {
+                throw new ZimaException("notfound", "No controller at that index.");
+            }
+
+            return device;
+        }
+
+        private static string RequireString(JsonObject request, string key)
+        {
+            string value = Str(request[key]);
+            if (string.IsNullOrEmpty(value))
+            {
+                throw new ZimaException("badrequest", $"Missing '{key}'.");
+            }
+
+            return value;
+        }
+
+        private async Task<JsonObject> DispatchAsync(Session s, string type, JsonObject request)
+        {
+            switch (type)
+            {
+                case "hello":
+                {
+                    if (!TryInt(request["proto"], out int proto) || proto != ZimaProtocol.ProtocolVersion)
+                    {
+                        throw new ZimaException("proto",
+                            $"Unsupported protocol; this core speaks {ZimaProtocol.ProtocolVersion}.");
+                    }
+
+                    return new JsonObject
+                    {
+                        ["proto"] = ZimaProtocol.ProtocolVersion,
+                        ["core"] = ZimaProtocol.CoreVersion(),
+                    };
+                }
+
+                case "ping":
+                    return null;
+
+                case "start":
+                    await host.StartServiceAsync().ConfigureAwait(false);
+                    return new JsonObject { ["running"] = service.running };
+                case "stop":
+                    await host.StopServiceAsync().ConfigureAwait(false);
+                    return new JsonObject { ["running"] = service.running };
+                case "restart":
+                    await host.RestartServiceAsync().ConfigureAwait(false);
+                    return new JsonObject { ["running"] = service.running };
+
+                case "subscribeInput":
+                    s.SetSubscribed(RequireIndex(request), true);
+                    return null;
+                case "unsubscribeInput":
+                    s.SetSubscribed(RequireIndex(request), false);
+                    return null;
+
+                case "setProfile":
+                {
+                    int index = RequireIndex(request);
+                    string profile = RequireString(request, "profile");
+                    await Task.Run(() => ZimaProfiles.ApplyToController(service, index, profile)).ConfigureAwait(false);
+                    return null;
+                }
+
+                case "profile.list":
+                {
+                    JsonArray list = new();
+                    foreach (string name in await Task.Run(ZimaProfiles.List).ConfigureAwait(false)) list.Add(name);
+                    return new JsonObject { ["profiles"] = list };
+                }
+
+                case "profile.get":
+                {
+                    string name = RequireString(request, "name");
+                    string xml = await Task.Run(() => ZimaProfiles.Get(name)).ConfigureAwait(false);
+                    return new JsonObject { ["xml"] = xml };
+                }
+
+                case "profile.put":
+                {
+                    string name = RequireString(request, "name");
+                    string xml = RequireString(request, "xml");
+                    await Task.Run(() => ZimaProfiles.Put(service, name, xml)).ConfigureAwait(false);
+                    profilesDirty = true;
+                    return null;
+                }
+
+                case "profile.create":
+                {
+                    string name = RequireString(request, "name");
+                    await Task.Run(() => ZimaProfiles.Create(name)).ConfigureAwait(false);
+                    profilesDirty = true;
+                    return null;
+                }
+
+                case "profile.duplicate":
+                {
+                    string name = RequireString(request, "name");
+                    string newName = RequireString(request, "newName");
+                    await Task.Run(() => ZimaProfiles.Duplicate(name, newName)).ConfigureAwait(false);
+                    profilesDirty = true;
+                    return null;
+                }
+
+                case "profile.rename":
+                {
+                    string name = RequireString(request, "name");
+                    string newName = RequireString(request, "newName");
+                    await Task.Run(() => ZimaProfiles.Rename(service, name, newName)).ConfigureAwait(false);
+                    profilesDirty = true;
+                    return null;
+                }
+
+                case "profile.delete":
+                {
+                    string name = RequireString(request, "name");
+                    await Task.Run(() => ZimaProfiles.Delete(service, name)).ConfigureAwait(false);
+                    profilesDirty = true;
+                    return null;
+                }
+
+                case "slot.set":
+                    return await Task.Run(() => SetSlot(request)).ConfigureAwait(false);
+
+                case "settings.set":
+                {
+                    string key = RequireString(request, "key");
+                    JsonNode value = request["value"];
+                    await Task.Run(() => ZimaSettingsMap.Set(service, key, value)).ConfigureAwait(false);
+                    return new JsonObject { ["settings"] = ZimaSettingsMap.Snapshot() };
+                }
+
+                case "controller.disconnect":
+                {
+                    DS4Device device = RequireDevice(RequireIndex(request));
+                    DisconnectController(device);
+                    return null;
+                }
+
+                case "controller.identify":
+                {
+                    int index = RequireIndex(request);
+                    RequireDevice(index);
+                    Identify(index);
+                    return null;
+                }
+
+                case "log.export":
+                {
+                    string path = RequireString(request, "path");
+                    await Task.Run(() => ExportLog(path)).ConfigureAwait(false);
+                    return null;
+                }
+
+                default:
+                    throw new ZimaException("unknown", $"Unknown message type '{type}'.");
+            }
+        }
+
+        private static void DisconnectController(DS4Device device)
+        {
+            // Same rule as CompositeDeviceModel.RequestDisconnect.
+            if (!device.Synced || device.Charging)
+            {
+                throw new ZimaException("unsupported", "The controller cannot be disconnected right now.");
+            }
+
+            if (device.ConnectionType == ConnectionType.BT)
+            {
+                device.queueEvent(() => device.DisconnectBT(callRemoval: true));
+            }
+            else if (device.ConnectionType == ConnectionType.SONYWA)
+            {
+                device.DisconnectDongle();
+            }
+            else
+            {
+                throw new ZimaException("unsupported", "Only wireless controllers can be disconnected.");
+            }
+        }
+
+        private void Identify(int index)
+        {
+            Task flash = Task.Run(async () =>
+            {
+                service.setRumble(0xFF, 0xFF, index);
+                await Task.Delay(300).ConfigureAwait(false);
+                service.setRumble(0, 0, index);
+            });
+            Util.LogAssistBackgroundTask(flash);
+        }
+
+        private void ExportLog(string path)
+        {
+            if (!Path.IsPathFullyQualified(path))
+            {
+                throw new ZimaException("badpath", "Log export needs an absolute path.");
+            }
+
+            string text;
+            try
+            {
+                NLog.LogManager.Flush(TimeSpan.FromSeconds(2));
+                string logFile = Path.Combine(App.LogDirectory, "ds4windows_log.txt");
+                using FileStream stream = new(logFile, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                using StreamReader reader = new(stream, Encoding.UTF8);
+                text = reader.ReadToEnd();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Fall back to the in-memory tail the UI already shows.
+                text = string.Join("\n", SnapshotLogRing().Select(l =>
+                    $"{l.Time:o}|{ZimaProtocol.LevelName(l.Warning).ToUpperInvariant()}|{l.Message}"));
+            }
+
+            try
+            {
+                File.WriteAllText(path, text, new UTF8Encoding(false));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new ZimaException("io", ex.Message);
+            }
+        }
+
+        private JsonObject SetSlot(JsonObject request)
+        {
+            if (!TryInt(request["slot"], out int slotNumber))
+            {
+                throw new ZimaException("badrequest", "Missing 'slot'.");
+            }
+
+            OutSlotDevice[] slots = service.OutputslotMan.OutputSlots;
+            if (slotNumber < 1 || slotNumber > slots.Length)
+            {
+                throw new ZimaException("badslot", "Slot out of range.");
+            }
+
+            string typeName = RequireString(request, "type");
+            if (!ZimaProtocol.TryParseOutputType(typeName, out OutContType outputType))
+            {
+                throw new ZimaException("badvalue", $"Unknown output type '{typeName}'.");
+            }
+
+            bool permanent = request["permanent"] is JsonValue pv && pv.TryGetValue(out bool p) && p;
+            OutSlotDevice slot = slots[slotNumber - 1];
+            bool bound = slot.CurrentInputBound == OutSlotDevice.InputBound.Bound;
+            bool attached = slot.CurrentAttachedStatus == OutSlotDevice.AttachedStatus.Attached;
+            System.Windows.Threading.Dispatcher dispatcher = service.EventDispatcher;
+
+            if (outputType == OutContType.None)
+            {
+                if (slot.CurrentReserveStatus == OutSlotDevice.ReserveStatus.Permanent)
+                {
+                    slot.CurrentReserveStatus = OutSlotDevice.ReserveStatus.Dynamic;
+                }
+
+                if (attached && !bound && dispatcher != null)
+                {
+                    dispatcher.BeginInvoke((Action)(() => service.DetachUnboundOutDev(slot)));
+                }
+            }
+            else if (bound)
+            {
+                // A slot following a controller keeps its type; only the
+                // reservation (permanent or dynamic) can change.
+                if (outputType != slot.CurrentType)
+                {
+                    throw new ZimaException("busy",
+                        "The slot is in use by a controller; unplug it to change its type.");
+                }
+
+                slot.CurrentReserveStatus = permanent
+                    ? OutSlotDevice.ReserveStatus.Permanent
+                    : OutSlotDevice.ReserveStatus.Dynamic;
+            }
+            else
+            {
+                slot.CurrentType = outputType;
+                slot.CurrentReserveStatus = permanent
+                    ? OutSlotDevice.ReserveStatus.Permanent
+                    : OutSlotDevice.ReserveStatus.Dynamic;
+                if (permanent)
+                {
+                    slot.PermanentType = outputType;
+                }
+
+                if (!attached && dispatcher != null)
+                {
+                    OutContType plug = outputType;
+                    dispatcher.BeginInvoke((Action)(() => service.AttachUnboundOutDev(slot, plug)));
+                }
+            }
+
+            try
+            {
+                OutputSlotPersist.WriteConfig(service.OutputslotMan);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.LogToGui("Could not save output slots: " + ex.Message, true);
+            }
+
+            return null;
+        }
+
+        // ---- State builders ----------------------------------------------------
+
+        private JsonObject BuildController(int index, DS4Device d)
+        {
+            OutSlotDevice[] slots = service.OutputslotMan.OutputSlots;
+            int? outputSlot = null;
+            string outputType = "None";
+            for (int i = 0; i < slots.Length; i++)
+            {
+                OutSlotDevice slot = slots[i];
+                if (slot.CurrentInputBound == OutSlotDevice.InputBound.Bound && slot.InputIndex == index)
+                {
+                    outputSlot = i + 1;
+                    outputType = ZimaProtocol.OutputTypeName(slot.CurrentType);
+                    break;
+                }
+            }
+
+            string profile = Global.useTempProfile[index]
+                ? Global.tempprofilename[index]
+                : Global.ProfilePath[index];
+            string color = null;
+            if (d.DeviceType is DS4Windows.InputDevices.InputDeviceType.DS4 or
+                DS4Windows.InputDevices.InputDeviceType.DualSense)
+            {
+                DS4Color c = d.LightBarColor;
+                color = ZimaProtocol.ColorHex(c.red, c.green, c.blue);
+            }
+
+            JsonObject obj = new()
+            {
+                ["index"] = index,
+                ["mac"] = d.MacAddress ?? string.Empty,
+                ["name"] = d.DisplayName ?? string.Empty,
+                ["kind"] = ZimaProtocol.KindFor(d.DeviceType),
+                ["conn"] = ZimaProtocol.ConnectionName(d.ConnectionType),
+                ["battery"] = Math.Clamp(d.Battery, 0, 100),
+                ["charging"] = d.Charging,
+                ["profile"] = profile ?? string.Empty,
+                ["outputSlot"] = outputSlot.HasValue ? JsonValue.Create(outputSlot.Value) : null,
+                ["outputType"] = outputType,
+                ["exclusive"] = d.IsHidExclusive,
+                ["color"] = color,
+                ["pairedWith"] = null,
+            };
+            return obj;
+        }
+
+        private JsonArray BuildControllers()
+        {
+            JsonArray array = new();
+            DS4Device[] devices = service.DS4Controllers;
+            for (int i = 0; i < ControlService.CURRENT_DS4_CONTROLLER_LIMIT && i < devices.Length; i++)
+            {
+                DS4Device device = Volatile.Read(ref devices[i]);
+                if (device == null || device.IsRemoving) continue;
+                try
+                {
+                    array.Add(BuildController(i, device));
+                }
+                catch (Exception)
+                {
+                    // A controller mid-removal can throw; it reappears in the next diff.
+                }
+            }
+
+            return array;
+        }
+
+        private JsonArray BuildSlots()
+        {
+            JsonArray array = new();
+            foreach (OutSlotDevice slot in service.OutputslotMan.OutputSlots)
+            {
+                bool attached = slot.CurrentAttachedStatus == OutSlotDevice.AttachedStatus.Attached;
+                bool bound = slot.CurrentInputBound == OutSlotDevice.InputBound.Bound;
+                array.Add(new JsonObject
+                {
+                    ["slot"] = slot.Index + 1,
+                    ["type"] = attached ? ZimaProtocol.OutputTypeName(slot.CurrentType) : "Empty",
+                    ["permanent"] = slot.CurrentReserveStatus == OutSlotDevice.ReserveStatus.Permanent,
+                    ["inputIndex"] = bound ? JsonValue.Create(slot.InputIndex) : null,
+                });
+            }
+
+            return array;
+        }
+
+        private static JsonArray BuildProfiles()
+        {
+            JsonArray array = new();
+            foreach (string name in ZimaProfiles.List()) array.Add(name);
+            return array;
+        }
+
+        private static JsonObject LogToJson(LogLine line)
+        {
+            JsonObject obj = ZimaProtocol.BuildLog(line.Time, line.Warning, line.Message);
+            return obj;
+        }
+
+        private LogLine[] SnapshotLogRing()
+        {
+            lock (logRingLock) return logRing.ToArray();
+        }
+
+        private void SendInitialState(Session s)
+        {
+            JsonArray controllers = BuildControllers();
+            JsonArray slots = BuildSlots();
+            JsonArray profiles = BuildProfiles();
+            lastControllers = controllers.ToJsonString();
+            lastSlots = slots.ToJsonString();
+            lastProfiles = profiles.ToJsonString();
+            runningDirty = false;
+
+            JsonObject snapshot = new()
+            {
+                ["t"] = "snapshot",
+                ["controllers"] = controllers,
+                ["slots"] = slots,
+                ["profiles"] = profiles,
+                ["settings"] = ZimaSettingsMap.Snapshot(),
+                ["running"] = service.running,
+            };
+            s.Enqueue(s.Events, snapshot.ToJsonString());
+
+            JsonArray lines = new();
+            foreach (LogLine line in SnapshotLogRing())
+            {
+                JsonObject entry = LogToJson(line);
+                entry.Remove("t");
+                lines.Add(entry);
+            }
+
+            s.Enqueue(s.Events, new JsonObject { ["t"] = "logbatch", ["lines"] = lines }.ToJsonString());
+        }
+
+        // ---- Pump thread -------------------------------------------------------
+
+        private void PumpLoop()
+        {
+            Stopwatch clock = Stopwatch.StartNew();
+            long nextDiff = 0;
+            long nextLink = LinkIntervalMs;
+            while (!cts.IsCancellationRequested)
+            {
+                try
+                {
+                    DrainLogs();
+                    Session s = Volatile.Read(ref active);
+                    if (s == null || !s.Handshaken)
+                    {
+                        clientReady.Wait(200);
+                        continue;
+                    }
+
+                    long now = clock.ElapsedMilliseconds;
+                    SampleInputs(s, now);
+                    if (now >= nextDiff || profilesDirty)
+                    {
+                        nextDiff = now + DiffIntervalMs;
+                        PublishChanges(s);
+                    }
+
+                    if (now >= nextLink)
+                    {
+                        nextLink = now + LinkIntervalMs;
+                        PublishLinks(s);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.LogToGui("Zima pump error: " + ex.Message, true);
+                    Thread.Sleep(250);
+                }
+
+                Thread.Sleep(InputIntervalMs);
+            }
+        }
+
+        private void DrainLogs()
+        {
+            Session s = Volatile.Read(ref active);
+            bool live = s != null && s.Handshaken;
+            while (pendingLogs.TryDequeue(out LogLine line))
+            {
+                lock (logRingLock)
+                {
+                    logRing.Enqueue(line);
+                    while (logRing.Count > LogRingCapacity) logRing.Dequeue();
+                }
+
+                if (live)
+                {
+                    s.Enqueue(s.Events, LogToJson(line).ToJsonString());
+                }
+            }
+        }
+
+        private void SampleInputs(Session s, long now)
+        {
+            for (int i = 0; i < ControlService.CURRENT_DS4_CONTROLLER_LIMIT && i < s.Subscribed.Length; i++)
+            {
+                if (!s.IsSubscribed(i)) continue;
+                DS4Device device = service.DS4Controllers[i];
+                if (device == null || device.IsRemoving) continue;
+
+                DS4State state = service.getDS4State(i);
+                if (state == null) continue;
+
+                JsonObject message = ZimaProtocol.BuildInput(i, state);
+                // Send on change; otherwise a 1 Hz heartbeat so the UI sees a live stream.
+                string key = message.ToJsonString();
+                if (key == lastInputKey[i] && now - lastInputSent[i] < InputHeartbeatMs) continue;
+                lastInputKey[i] = key;
+                lastInputSent[i] = now;
+                s.Enqueue(s.Inputs, key);
+            }
+        }
+
+        private void PublishChanges(Session s)
+        {
+            if (runningDirty)
+            {
+                // Running state is only carried by snapshots; resend a full one.
+                SendInitialState(s);
+                return;
+            }
+
+            JsonArray controllers = BuildControllers();
+            string controllersText = controllers.ToJsonString();
+            if (controllersText != lastControllers)
+            {
+                lastControllers = controllersText;
+                s.Enqueue(s.Events, new JsonObject { ["t"] = "controllers", ["controllers"] = controllers }.ToJsonString());
+            }
+
+            JsonArray slots = BuildSlots();
+            string slotsText = slots.ToJsonString();
+            if (slotsText != lastSlots)
+            {
+                lastSlots = slotsText;
+                s.Enqueue(s.Events, new JsonObject { ["t"] = "slots", ["slots"] = slots }.ToJsonString());
+            }
+
+            profilesDirty = false;
+            JsonArray profiles = BuildProfiles();
+            string profilesText = profiles.ToJsonString();
+            if (profilesText != lastProfiles)
+            {
+                lastProfiles = profilesText;
+                s.Enqueue(s.Events, new JsonObject { ["t"] = "profiles", ["profiles"] = profiles }.ToJsonString());
+            }
+        }
+
+        private void PublishLinks(Session s)
+        {
+            DateTime cutoff = DateTime.UtcNow - TimeSpan.FromHours(1);
+            for (int i = 0; i < ControlService.CURRENT_DS4_CONTROLLER_LIMIT; i++)
+            {
+                DS4Device device = service.DS4Controllers[i];
+                if (device == null || device.IsRemoving) continue;
+
+                int dropCount;
+                lock (dropLock)
+                {
+                    Queue<DateTime> queue = drops[i];
+                    while (queue.Count > 0 && queue.Peek() < cutoff) queue.Dequeue();
+                    dropCount = queue.Count;
+                }
+
+                s.Enqueue(s.Events, new JsonObject
+                {
+                    ["t"] = "link",
+                    ["index"] = i,
+                    ["latencyMs"] = Math.Round(device.Latency, 2),
+                    ["dropsLastHour"] = dropCount,
+                }.ToJsonString());
+            }
+        }
+    }
+}
