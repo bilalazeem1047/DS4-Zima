@@ -7,6 +7,7 @@ namespace DS4Windows
 {
     public class HidDevices
     {
+        private const int HID_USAGE_PAGE_GENERIC_DESKTOP = 0x01;
         private const int HID_USAGE_JOYSTICK = 0x04;
         private const int HID_USAGE_GAMEPAD = 0x05;
         private static Guid _hidClassGuid = Guid.Empty;
@@ -43,7 +44,8 @@ namespace DS4Windows
                                                                                   productIds.Contains(x.Attributes.ProductId));
         }
 
-        public static IEnumerable<HidDevice> EnumerateDS4(VidPidInfo[] devInfo)
+        public static IEnumerable<HidDevice> EnumerateDS4(VidPidInfo[] devInfo,
+            Func<HidDevice, bool> acceptGenericGamepad = null)
         {
             int iEnumeratedDevCount = 0;
             List<HidDevice> foundDevs = new List<HidDevice>();
@@ -69,6 +71,19 @@ namespace DS4Windows
                         found = true;
                         foundDevs.Add(tempDev);
                     }
+                }
+
+                // Generic HID gamepads (Generic Desktop page, Joystick/Gamepad
+                // usage) that no known VID/PID entry claims. The caller decides
+                // whether the device is eligible.
+                if (!found && acceptGenericGamepad != null &&
+                    tempDev.Capabilities.UsagePage == HID_USAGE_PAGE_GENERIC_DESKTOP &&
+                    (tempDev.Capabilities.Usage == HID_USAGE_GAMEPAD ||
+                        tempDev.Capabilities.Usage == HID_USAGE_JOYSTICK) &&
+                    acceptGenericGamepad(tempDev))
+                {
+                    found = true;
+                    foundDevs.Add(tempDev);
                 }
 
                 if (Global.DeviceOptions.VerboseLogMessages)

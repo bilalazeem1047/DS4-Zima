@@ -10060,6 +10060,18 @@ namespace DS4Windows
                             deviceOptions.GameCubeDeviceOpts.Enabled = gameCubeEnabled;
                         }
 
+                        if (bool.TryParse(xmlDeviceOptions.SelectSingleNode("GenericHidSupportSettings/Enabled")?.InnerText,
+                                out bool genericHidEnabled))
+                        {
+                            deviceOptions.GenericHidDeviceOpts.Enabled = genericHidEnabled;
+                        }
+
+                        if (bool.TryParse(xmlDeviceOptions.SelectSingleNode("GenericHidSupportSettings/IncludeAllGamepads")?.InnerText,
+                                out bool genericHidAll))
+                        {
+                            deviceOptions.GenericHidDeviceOpts.IncludeAllGamepads = genericHidAll;
+                        }
+
                         XmlNode xmlJoyConSupport = xmlDeviceOptions.SelectSingleNode("JoyConSupportSettings");
                         if (xmlJoyConSupport != null)
                         {
@@ -10339,6 +10351,15 @@ namespace DS4Windows
             xmlGameCubeEnabled.InnerText = deviceOptions.GameCubeDeviceOpts.Enabled.ToString();
             xmlGameCubeSupport.AppendChild(xmlGameCubeEnabled);
             xmlDeviceOptions.AppendChild(xmlGameCubeSupport);
+
+            XmlElement xmlGenericHidSupport = m_Xdoc.CreateElement("GenericHidSupportSettings");
+            XmlElement xmlGenericHidEnabled = m_Xdoc.CreateElement("Enabled");
+            xmlGenericHidEnabled.InnerText = deviceOptions.GenericHidDeviceOpts.Enabled.ToString();
+            xmlGenericHidSupport.AppendChild(xmlGenericHidEnabled);
+            XmlElement xmlGenericHidAll = m_Xdoc.CreateElement("IncludeAllGamepads");
+            xmlGenericHidAll.InnerText = deviceOptions.GenericHidDeviceOpts.IncludeAllGamepads.ToString();
+            xmlGenericHidSupport.AppendChild(xmlGenericHidAll);
+            xmlDeviceOptions.AppendChild(xmlGenericHidSupport);
 
             XmlElement xmlJoyConSupport = m_Xdoc.CreateElement("JoyConSupportSettings", null);
             XmlElement xmlJoyconEnabled = m_Xdoc.CreateElement("Enabled", null);

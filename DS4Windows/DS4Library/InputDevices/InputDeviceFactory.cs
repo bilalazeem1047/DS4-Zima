@@ -41,6 +41,8 @@ namespace DS4Windows.InputDevices
         Switch2JoyConRight,
         Switch2JoyConJoined,
         Switch2GameCube,
+        // Generic DirectInput style HID gamepads (e.g. hekate Nyx Joy-Con USB mode).
+        GenericHid,
     }
 
     public abstract class InputDeviceFactory
@@ -68,6 +70,9 @@ namespace DS4Windows.InputDevices
                     break;
                 case InputDeviceType.DS3:
                     temp = new DS3Device(hidDevice, disName, featureSet);
+                    break;
+                case InputDeviceType.GenericHid:
+                    temp = new GenericHidGamepadDevice(hidDevice, disName, featureSet);
                     break;
                 case InputDeviceType.Switch2Pro:
                 case InputDeviceType.Switch2GameCube:
