@@ -2,7 +2,7 @@
 use crate::core::{ConnState, Core, CoreEvent};
 use crate::model::Model;
 use crate::protocol::{Event, Req};
-use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, Ui};
+use eframe::egui::{self, vec2, Color32, Frame, Margin, RichText, Ui};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -20,13 +20,13 @@ pub enum Page {
 }
 
 impl Page {
-    const NAV: [(Page, &'static str, &'static str); 6] = [
-        (Page::Controllers, "🎮", "Controllers"),
-        (Page::Profiles, "👤", "Profiles"),
-        (Page::Slots, "🔌", "Output slots"),
-        (Page::Auto, "🔄", "Auto profiles"),
-        (Page::Log, "📜", "Log"),
-        (Page::Settings, "⚙", "Settings"),
+    const NAV: [(Page, Icon, &'static str); 6] = [
+        (Page::Controllers, Icon::Controller, "Controllers"),
+        (Page::Profiles, Icon::Profile, "Profiles"),
+        (Page::Slots, Icon::Plug, "Output slots"),
+        (Page::Auto, Icon::Auto, "Auto profiles"),
+        (Page::Log, Icon::Log, "Log"),
+        (Page::Settings, Icon::Sliders, "Settings"),
     ];
 
     fn nav_home(&self) -> Page {
@@ -74,6 +74,7 @@ pub struct App {
     toast: Option<(String, bool, f64)>,
     pub log_filter: String,
     pub log_cache: (u64, String, Vec<usize>),
+    status_h: f32,
 }
 
 pub fn current_accent(pick: Option<Color32>) -> Color32 {
@@ -81,19 +82,31 @@ pub fn current_accent(pick: Option<Color32>) -> Color32 {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf, mock: bool, place: Option<window::Place>) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, data_dir: PathBuf, mock: bool, place: Option<window::Place>, start_page: Option<&str>, expand: bool) -> App {
+        App::with_ctx(&cc.egui_ctx, data_dir, mock, place, start_page, expand)
+    }
+
+    pub fn with_ctx(ctx: &egui::Context, data_dir: PathBuf, mock: bool, place: Option<window::Place>, start_page: Option<&str>, expand: bool) -> App {
         let pick = accent::load(&data_dir);
-        apply(&cc.egui_ctx, current_accent(pick));
-        let core = crate::core::spawn(&cc.egui_ctx, mock);
+        apply(ctx, current_accent(pick));
+        let core = crate::core::spawn(ctx, mock);
         let (ui_tx, ui_rx) = channel();
+        let page = match start_page {
+            Some("profiles") => Page::Profiles,
+            Some("slots") => Page::Slots,
+            Some("auto") => Page::Auto,
+            Some("log") => Page::Log,
+            Some("settings") => Page::Settings,
+            _ => Page::Controllers,
+        };
         App {
             core,
             model: Model::default(),
-            page: Page::Controllers,
+            page,
             data_dir,
             accent_pick: pick,
             keeper: window::Keeper::new(place),
-            expanded: HashSet::new(),
+            expanded: if expand { (0..8).collect() } else { HashSet::new() },
             subscribed: HashSet::new(),
             pending: HashMap::new(),
             ui_tx,
@@ -103,6 +116,7 @@ impl App {
             toast: None,
             log_filter: String::new(),
             log_cache: (u64::MAX, String::new(), vec![]),
+            status_h: 88.0,
         }
     }
 
@@ -226,20 +240,22 @@ impl App {
                         }
                     }
                 });
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| self.status_block(ui));
+                // the status block sits at the bottom (its height is last frame's)
+                ui.add_space((ui.available_height() - self.status_h).max(0.0));
+                self.status_h = self.status_block(ui);
             });
         let r = panel.response.rect;
         ui.painter().vline(r.right(), r.y_range(), edge());
     }
 
-    fn status_block(&mut self, ui: &mut Ui) {
+    fn status_block(&mut self, ui: &mut Ui) -> f32 {
         let (colour, text) = match (&self.model.conn, self.model.running) {
             (ConnState::Connected { .. }, true) => (accent_of(ui), "Core running"),
             (ConnState::Connected { .. }, false) => (WARN, "Core stopped"),
             (ConnState::Connecting | ConnState::Launching, _) => (text_faint(), "Connecting"),
             _ => (DANGER_TEXT, "Core not connected"),
         };
-        Frame::new().fill(ROW).corner_radius(radius(R_MENU)).inner_margin(Margin::same(12)).show(ui, |ui| {
+        let out = Frame::new().fill(ROW).corner_radius(radius(R_MENU)).inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), egui::Sense::hover());
@@ -257,6 +273,7 @@ impl App {
                 }
             }
         });
+        out.response.rect.height()
     }
 
     fn core_card(&mut self, ui: &mut Ui) {
@@ -292,7 +309,7 @@ impl App {
         let frame = Frame::new().fill(CHROME).inner_margin(Margin { left: 32, right: 32, top: 24, bottom: 0 });
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.set_opacity(fade);
-            ui.set_max_width(1080.0);
+            ui.set_max_width(ui.available_width().min(1080.0));
             if !self.model.is_connected() && self.page != Page::Settings {
                 page_title(ui, "DS4 Zima");
                 ui.add_space(24.0);
@@ -348,8 +365,9 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl App {
+    /// One frame of the whole window.
+    pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.pump(&ctx);
         self.keeper.track(&ctx);
@@ -362,8 +380,104 @@ impl eframe::App for App {
         self.modal_layer(&ctx);
         self.toast_layer(&ctx);
     }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.keeper.flush(&self.data_dir, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn frame(ctx: &egui::Context, app: &mut App, t: f64) {
+        let mut input = egui::RawInput::default();
+        input.time = Some(t);
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1180.0, 760.0)));
+        let mut out = ctx.run_ui(input, |ui| app.show(ui));
+        out.textures_delta.clear();
+    }
+
+    fn app(dir: &str) -> (egui::Context, App) {
+        let ctx = egui::Context::default();
+        let d = std::env::temp_dir().join(dir);
+        let _ = std::fs::create_dir_all(&d);
+        let app = App::with_ctx(&ctx, d, true, None, None, false);
+        (ctx, app)
+    }
+
+    /// Every page and modal draws without panicking, with the mock core feeding it.
+    #[test]
+    fn every_page_draws_with_the_mock_core() {
+        let (ctx, mut app) = app("ds4zima-smoke-1");
+        let mut t = 0.0;
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(10));
+            t += 0.016;
+            frame(&ctx, &mut app, t);
+            if app.model.have_snapshot {
+                break;
+            }
+        }
+        assert!(app.model.have_snapshot, "mock snapshot arrived");
+        app.expanded.extend([0, 1, 3]);
+        let pages = [
+            Page::Controllers,
+            Page::Profiles,
+            Page::ProfileEdit("Xbox".into()),
+            Page::Slots,
+            Page::Auto,
+            Page::Log,
+            Page::Settings,
+        ];
+        for p in pages {
+            app.page = p;
+            for _ in 0..4 {
+                t += 0.05;
+                frame(&ctx, &mut app, t);
+            }
+        }
+        for m in [Modal::Create("".into()), Modal::Duplicate { from: "Xbox".into(), name: "Xbox copy".into() }, Modal::Rename { from: "Xbox".into(), name: "X".into() }, Modal::Delete("Xbox".into())] {
+            app.modal = Some(m);
+            app.modal_focused = false;
+            for _ in 0..3 {
+                t += 0.05;
+                frame(&ctx, &mut app, t);
+            }
+            app.modal = None;
+        }
+    }
+
+    #[test]
+    fn input_is_subscribed_only_while_expanded_on_the_controllers_page() {
+        let (ctx, mut app) = app("ds4zima-smoke-2");
+        let mut t = 0.0;
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(10));
+            t += 0.016;
+            frame(&ctx, &mut app, t);
+            if app.model.have_snapshot {
+                break;
+            }
+        }
+        app.expanded.insert(0);
+        frame(&ctx, &mut app, t + 0.1);
+        assert!(app.subscribed.contains(&0));
+        app.page = Page::Log;
+        frame(&ctx, &mut app, t + 0.2);
+        assert!(app.subscribed.is_empty());
+        app.page = Page::Controllers;
+        frame(&ctx, &mut app, t + 0.3);
+        assert!(app.subscribed.contains(&0));
+        app.expanded.clear();
+        frame(&ctx, &mut app, t + 0.4);
+        assert!(app.subscribed.is_empty());
     }
 }

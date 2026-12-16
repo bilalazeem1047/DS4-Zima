@@ -67,12 +67,12 @@ impl App {
                 });
             });
             ui.add_space(16.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 24.0;
-                fact(ui, 120.0, "Connection", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = eframe::egui::vec2(16.0, 16.0);
+                fact(ui, 104.0, "Connection", |ui| {
                     ui.label(RichText::new(conn_short(c.conn)).size(TEXT_LABEL).color(text_body()));
                 });
-                fact(ui, 130.0, "Battery", |ui| battery_fact(ui, c, g.other.as_ref()));
+                fact(ui, 176.0, "Battery", |ui| battery_fact(ui, c, g.other.as_ref()));
                 fact(ui, 184.0, "Profile", |ui| {
                     if let Some(i) = dropdown(ui, ("profile", c.index), &c.profile, &profiles, 184.0) {
                         let name = profiles[i].clone();
@@ -82,14 +82,14 @@ impl App {
                         }
                     }
                 });
-                fact(ui, 150.0, "Output", |ui| {
+                fact(ui, 152.0, "Output", |ui| {
                     let text = match c.output_slot {
                         Some(s) => format!("{} (slot {s})", c.output_type.label()),
                         None => "No output".to_owned(),
                     };
                     ui.label(RichText::new(text).size(TEXT_LABEL).color(text_body()));
                 });
-                fact(ui, 150.0, "Link", |ui| match self.model.links.get(&c.index) {
+                fact(ui, 128.0, "Link", |ui| match self.model.links.get(&c.index) {
                     Some(l) => {
                         let bad = l.drops_last_hour > 10 || l.latency_ms > 20.0;
                         let col = if bad { WARN } else { text_body() };

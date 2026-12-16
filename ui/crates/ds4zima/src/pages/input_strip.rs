@@ -16,8 +16,8 @@ pub fn input_strip(ui: &mut Ui, input: Option<&Input>, pair: bool) {
         };
         let (lt, rt) = if pair { ("Joy-Con L", "Joy-Con R") } else { ("Left", "Right") };
         let (l2, r2) = if pair { ("ZL", "ZR") } else { ("L2", "R2") };
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 32.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(32.0, 16.0);
             half(ui, i, lt, (i.lx, i.ly), l2, i.l2, &LEFT_BUTTONS, 4, 6);
             half(ui, i, rt, (i.rx, i.ry), r2, i.r2, &RIGHT_BUTTONS, 5, 7);
         });

@@ -24,14 +24,18 @@ pub fn data_dir() -> PathBuf {
 }
 
 fn main() -> eframe::Result {
-    let mock = std::env::args().any(|a| a == "--mock");
+    let args: Vec<String> = std::env::args().collect();
+    let mock = args.iter().any(|a| a == "--mock");
+    // `--page=log` and `--expand` open straight to a page (handy for screenshots)
+    let start_page = args.iter().find_map(|a| a.strip_prefix("--page=")).map(str::to_owned);
+    let expand = args.iter().any(|a| a == "--expand");
     let data = data_dir();
     let place = window::load(&data);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DS4 Zima")
         .with_app_id("DS4Zima")
         .with_inner_size(place.map_or(egui::Vec2::new(1180.0, 760.0), |p| p.size))
-        .with_min_inner_size([820.0, 520.0]);
+        .with_min_inner_size([720.0, 520.0]);
     if let Some(p) = place {
         viewport = viewport.with_position(p.pos).with_maximized(p.maximized);
     }
@@ -39,6 +43,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "DS4 Zima",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, data, mock, place)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, data, mock, place, start_page.as_deref(), expand)))),
     )
 }

@@ -200,7 +200,7 @@ pub fn labeled_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 }
 
 /// A row in the sidebar: icon glyph, label, accent bar when selected.
-pub fn sidebar_item(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> Response {
+pub fn sidebar_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let fill = match (selected, resp.hovered()) {
         (true, true) => RAISED_HOT,
@@ -217,8 +217,8 @@ pub fn sidebar_item(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> Res
     }
     let fg = if selected { grey(255) } else { text_body() };
     let ic = if selected { accent } else { text_second() };
-    p.text(egui::pos2(rect.left() + 20.0, rect.center().y), Align2::CENTER_CENTER, icon, FontId::proportional(TEXT_SUBTITLE), ic);
-    p.text(egui::pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(TEXT_LABEL), fg);
+    paint_icon(p, egui::pos2(rect.left() + 22.0, rect.center().y), icon, ic);
+    p.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(TEXT_LABEL), fg);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -266,10 +266,11 @@ pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Res
     let inner = Frame::new()
         .fill(RAISED)
         .corner_radius(radius(R_CONTROL))
-        .inner_margin(Margin::symmetric(12, 6))
+        .inner_margin(Margin::symmetric(12, 0))
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(text)
+                    .align(Align2::LEFT_CENTER)
                     .hint_text(RichText::new(hint).color(text_faint()))
                     .frame(Frame::NONE)
                     .desired_width(width - 24.0)
@@ -296,7 +297,8 @@ pub fn dropdown(ui: &mut Ui, id: impl Hash + Debug, selected: &str, options: &[S
     let mid = rect.center().y;
     let clip = Rect::from_min_max(rect.min, egui::pos2(rect.right() - 28.0, rect.max.y));
     p.with_clip_rect(clip).text(egui::pos2(rect.left() + 12.0, mid), Align2::LEFT_CENTER, selected, font, text_body());
-    p.text(egui::pos2(rect.right() - 16.0, mid), Align2::CENTER_CENTER, "⌄", FontId::proportional(TEXT_LABEL), text_second());
+    let c = egui::pos2(rect.right() - 16.0, mid);
+    p.add(egui::Shape::line(vec![c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)], Stroke::new(1.5, text_second())));
     let mut picked = None;
     let frame = Frame::new()
         .fill(MENU)
@@ -416,4 +418,67 @@ pub fn toast(ctx: &Context, id: &str, text: &str, is_error: bool) {
                     ui.label(RichText::new(text).size(TEXT_BODY).color(c));
                 });
         });
+}
+
+/// Sidebar icons, drawn with lines so no icon font is needed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Icon {
+    Controller,
+    Profile,
+    Plug,
+    Auto,
+    Log,
+    Sliders,
+}
+
+fn arc(c: egui::Pos2, r: f32, from: f32, to: f32) -> Vec<egui::Pos2> {
+    (0..=16)
+        .map(|i| {
+            let a = from + (to - from) * i as f32 / 16.0;
+            c + vec2(a.cos(), a.sin()) * r
+        })
+        .collect()
+}
+
+pub fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, colour: Color32) {
+    let s = Stroke::new(1.5, colour);
+    let line = |a: Vec2, b: Vec2| p.line_segment([c + a, c + b], s);
+    match icon {
+        Icon::Controller => {
+            p.rect_stroke(Rect::from_center_size(c, vec2(18.0, 11.0)), 5.0, s, StrokeKind::Middle);
+            line(vec2(-5.0, -1.5), vec2(-5.0, 1.5));
+            line(vec2(-6.5, 0.0), vec2(-3.5, 0.0));
+            p.circle_filled(c + vec2(4.0, -1.5), 1.2, colour);
+            p.circle_filled(c + vec2(6.0, 1.5), 1.2, colour);
+        }
+        Icon::Profile => {
+            p.circle_stroke(c + vec2(0.0, -3.5), 3.5, s);
+            p.add(egui::Shape::line(arc(c + vec2(0.0, 8.0), 7.0, std::f32::consts::PI, std::f32::consts::TAU), s));
+        }
+        Icon::Plug => {
+            p.rect_stroke(Rect::from_center_size(c + vec2(0.0, -1.0), vec2(10.0, 8.0)), 2.0, s, StrokeKind::Middle);
+            line(vec2(-2.5, -5.0), vec2(-2.5, -8.0));
+            line(vec2(2.5, -5.0), vec2(2.5, -8.0));
+            line(vec2(0.0, 3.0), vec2(0.0, 8.0));
+        }
+        Icon::Auto => {
+            let a = arc(c, 7.0, -0.4, std::f32::consts::PI * 1.2);
+            let end = a[a.len() - 1];
+            p.add(egui::Shape::line(a, s));
+            p.add(egui::Shape::line(vec![end + vec2(-1.0, -4.5), end, end + vec2(4.5, -1.0)], s));
+            let b = arc(c, 7.0, std::f32::consts::PI * 1.4, std::f32::consts::TAU + 0.4);
+            p.add(egui::Shape::line(b, s));
+        }
+        Icon::Log => {
+            line(vec2(-7.0, -5.0), vec2(7.0, -5.0));
+            line(vec2(-7.0, 0.0), vec2(4.0, 0.0));
+            line(vec2(-7.0, 5.0), vec2(1.0, 5.0));
+        }
+        Icon::Sliders => {
+            for (y, x) in [(-5.0, -2.0), (0.0, 3.0), (5.0, -3.0)] {
+                line(vec2(-7.0, y), vec2(7.0, y));
+                p.circle_filled(c + vec2(x, y), 2.5, colour);
+            }
+        }
+    }
 }
