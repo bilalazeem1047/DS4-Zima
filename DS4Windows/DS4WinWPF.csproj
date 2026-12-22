@@ -22,17 +22,19 @@
 		     programs: setup downloads the pinned release asset when it needs one.
 		     Offline release packages (PublicReleasePackage) still carry them. -->
 		<BundleDriverInstallers Condition="'$(BundleDriverInstallers)' == ''">$(PublicReleasePackage)</BundleDriverInstallers>
-		<!-- DS4 Zima carries VIIPER compressed inside DS4Windows.dll and extracts
-		     it on demand (ViiperEmbeddedPayload). Self-contained and offline
-		     release packages keep shipping it as a file. -->
-		<EmbedViiperBroker Condition="'$(EmbedViiperBroker)' == '' and ('$(PublicReleasePackage)' == 'true' or '$(SelfContained)' == 'true')">false</EmbedViiperBroker>
-		<EmbedViiperBroker Condition="'$(EmbedViiperBroker)' == ''">true</EmbedViiperBroker>
 		<!-- DS4 Zima's publish names the core's apphost DS4ZimaCore.exe so no
 		     process is called DS4Windows. The managed assembly keeps its name
 		     (Runtime\DS4Windows.dll), which resources and XAML refer to. Upstream
 		     style packages (self-contained or PublicReleasePackage) and plain
 		     builds and tests keep DS4Windows.exe. -->
 		<ZimaCore Condition="'$(ZimaCore)' == '' and '$(_IsPublishing)' == 'true' and '$(PublicReleasePackage)' != 'true' and '$(SelfContained)' != 'true'">true</ZimaCore>
+		<!-- DS4 Zima runs VIIPER inside the core from Runtime\DS4ZimaViiper.dll
+		     (ViiperInProcess, extras/viiper-inproc) and ships no VIIPER
+		     executable. Other publishes ship viiper.exe; other builds embed it
+		     compressed (ViiperEmbeddedPayload). -->
+		<ViiperInProcess Condition="'$(ViiperInProcess)' == ''">$(ZimaCore)</ViiperInProcess>
+		<EmbedViiperBroker Condition="'$(EmbedViiperBroker)' == '' and ('$(ViiperInProcess)' == 'true' or '$(PublicReleasePackage)' == 'true' or '$(SelfContained)' == 'true')">false</EmbedViiperBroker>
+		<EmbedViiperBroker Condition="'$(EmbedViiperBroker)' == ''">true</EmbedViiperBroker>
 		<CoreHostName>DS4Windows</CoreHostName>
 		<CoreHostName Condition="'$(ZimaCore)' == 'true'">DS4ZimaCore</CoreHostName>
 		<!-- Framework-dependent publishes (self-contained false) run on any
@@ -102,6 +104,13 @@
 		<PlatformTarget>x86</PlatformTarget>
 	</PropertyGroup>
 
+	<ItemGroup Condition="'$(ViiperInProcess)' == 'true'">
+		<AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+			<_Parameter1>ViiperInProcess</_Parameter1>
+			<_Parameter2>true</_Parameter2>
+		</AssemblyAttribute>
+	</ItemGroup>
+
 	<ItemGroup>
 		<Compile Include="..\installer\StartupSetupState.cs" Link="StartupSetupState.cs" />
 		<Compile Include="..\installer\ManagedViiperPorts.cs" Link="ManagedViiperPorts.cs" />
@@ -154,7 +163,10 @@
 		<Delete Files="$(PublishDir)DS4Windows.exe"
 			Condition="'$(CoreHostName)' != 'DS4Windows'" />
 		<Delete Files="$(PublishDir)extras\VIIPER-0.1.23-x64.exe"
-			Condition="'$(EmbedViiperBroker)' == 'true'" />
+			Condition="'$(EmbedViiperBroker)' == 'true' or '$(ViiperInProcess)' == 'true'" />
+		<!-- Left by older DS4 Zima folders. -->
+		<Delete Files="$(PublishDir)extras\VIIPER-0.1.23-x64.exe.sha256;$(PublishDir)viiper.exe;$(PublishDir)portable-data\VIIPER\bin\DS4ZimaViiper.exe;$(PublishDir)portable-data\VIIPER\bin\viiper.exe"
+			Condition="'$(ViiperInProcess)' == 'true'" />
 	</Target>
 
 	<UsingTask TaskName="CompressViiperPayload" TaskFactory="RoslynCodeTaskFactory"
@@ -240,6 +252,7 @@
 	<!-- Generate the VIIPER checksum from the binary in this exact publish.
 	     The installer consumes the sidecar instead of a hand-maintained hash. -->
 	<Target Name="GenerateViiperPackageChecksum"
+		Condition="'$(ViiperInProcess)' != 'true'"
 		AfterTargets="Publish"
 		BeforeTargets="GenerateManagedFileManifest">
 		<PropertyGroup>
@@ -269,7 +282,7 @@
 	     publish (release, MSI, post-build.py) never has viiper.exe here. -->
 	<Target Name="RemoveDuplicatePortableViiper" AfterTargets="Publish"
 		DependsOnTargets="GenerateViiperPackageChecksum"
-		Condition="'$(EmbedViiperBroker)' != 'true' and Exists('$(PublishDir)DS4Windows.portable') and Exists('$(PublishDir)viiper.exe')">
+		Condition="'$(EmbedViiperBroker)' != 'true' and '$(ViiperInProcess)' != 'true' and Exists('$(PublishDir)DS4Windows.portable') and Exists('$(PublishDir)viiper.exe')">
 		<GetFileHash Files="$(PublishDir)viiper.exe" Algorithm="SHA256">
 			<Output TaskParameter="Hash" PropertyName="_PortableViiperHash" />
 		</GetFileHash>
@@ -312,8 +325,20 @@
 		<Content Include="..\extras\VIIPER-0.1.23-x64.exe">
 			<Link>extras\VIIPER-0.1.23-x64.exe</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-			<CopyToPublishDirectory Condition="'$(EmbedViiperBroker)' != 'true'">PreserveNewest</CopyToPublishDirectory>
-			<CopyToPublishDirectory Condition="'$(EmbedViiperBroker)' == 'true'">Never</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(EmbedViiperBroker)' != 'true' and '$(ViiperInProcess)' != 'true'">PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(EmbedViiperBroker)' == 'true' or '$(ViiperInProcess)' == 'true'">Never</CopyToPublishDirectory>
+		</Content>
+		<Content Include="..\extras\DS4ZimaViiper-x64.dll" Condition="'$(ViiperInProcess)' == 'true'">
+			<Link>DS4ZimaViiper.dll</Link>
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+		</Content>
+		<!-- Corresponding source of DS4ZimaViiper.dll, beside the VIIPER archive. -->
+		<Content Include="..\extras\viiper-inproc\**\*">
+			<Link>extras\viiper-inproc\%(RecursiveDir)%(Filename)%(Extension)</Link>
+			<CopyToOutputDirectory>Never</CopyToOutputDirectory>
+			<CopyToPublishDirectory Condition="'$(PublicReleasePackage)' == 'true'">PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(PublicReleasePackage)' != 'true'">Never</CopyToPublishDirectory>
 		</Content>
 		<!-- Xbox output consumes this explicit deployment configuration beside
 		     the application in both portable and managed installations. -->

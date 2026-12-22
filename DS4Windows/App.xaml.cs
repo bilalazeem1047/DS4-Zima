@@ -529,6 +529,16 @@ namespace DS4WinWPF
             // already established. Launch only after settings and their data
             // directory are loaded, so logging/tray choices reach the first
             // broker process and readiness failures use the saved theme.
+            if (DS4Windows.ViiperInProcess.Enabled)
+            {
+                DS4Windows.ViiperInProcess.Fatal += message =>
+                {
+                    // The UI restarts a core that exits.
+                    logger.Fatal(message);
+                    LogManager.Flush(TimeSpan.FromSeconds(1));
+                    Dispatcher.BeginInvoke((Action)(() => Current.Shutdown(1)));
+                };
+            }
             if (!StartPortableBroker()) return;
 
             // DS4 Zima: always mirror the hidden-tray choice so an installed

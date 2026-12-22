@@ -95,3 +95,7 @@ extras/VIIPER-0.1.11-BUILD-INFO.json -text whitespace=cr-at-eol
 extras/VIIPER-0.1.13-LICENSES.txt -text whitespace=cr-at-eol,-blank-at-eof
 extras/VIIPER-0.1.13-BUILD-NOTES.txt -text whitespace=cr-at-eol
 extras/VIIPER-0.1.13-BUILD-INFO.json -text whitespace=cr-at-eol
+
+# The in-process VIIPER build runs on Linux; the DLL is hashed as bytes.
+extras/viiper-inproc/*.sh text eol=lf
+extras/DS4ZimaViiper-x64.dll binary

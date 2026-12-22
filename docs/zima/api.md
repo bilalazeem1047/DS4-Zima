@@ -59,8 +59,12 @@ or stop button.
 - At launch it asks any core already on the pipe to `shutdown`, then starts its
   own with `--headless --exit-with-ui`.
 - The core is put in a Windows job object with kill-on-close and no breakaway,
-  so VIIPER (`DS4ZimaViiper.exe`) and the DualSense audio helper (the core
-  relaunching itself) are in it too, and all of them end when DS4Zima ends.
+  so the DualSense audio helper (the core relaunching itself) is in it too and
+  ends when DS4Zima ends.
+- VIIPER is not a process. The core loads `Runtime\DS4ZimaViiper.dll` and runs
+  the server itself; it still talks to it over 127.0.0.1. If the server stops
+  by itself after it was ready, or panics, the core exits and the next bullet
+  applies.
 - A core that stops on its own is started again after 1, 2, 5, 10, 20, then
   every 30 s. The delays start over after a session of 60 s.
 - The refresh button sends `shutdown` and starts a new core. Quit sends

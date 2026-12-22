@@ -204,6 +204,9 @@ namespace DS4Windows
         internal const string SupportedViiperReleaseTag = "v0.1.23";
         private const string BundledViiperHashName =
             BundledViiperName + ".sha256";
+        // extras/DS4ZimaViiper-x64.dll (extras/viiper-inproc/build.sh).
+        internal const string SupportedViiperDllSha256 =
+            "82f55ce13f4b7954097180e5f7c44c6409841437ad22c7388fa785982d0481e7";
         internal const string SupportedViiperSha256 =
             "87C21AB80547AF41EE2E12A862DC9FA69AA829B1DDCE1BA4FF8FC186AAB2001D";
         private const string BundledUsbipName = "USBip-0.9.8.1-x64.exe";

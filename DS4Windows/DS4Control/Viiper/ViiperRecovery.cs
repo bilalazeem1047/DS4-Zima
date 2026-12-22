@@ -32,6 +32,15 @@ internal static class ViiperRecovery
             if (PortableBrokerContext.Current is { } current &&
                 !string.Equals(current.Root, portableRoot, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("This portable folder's identity changed. Restore its portable marker before repairing; no installed copy was changed.");
+            if (ViiperInProcess.Enabled && portableRoot != null)
+            {
+                Action restart = () => PortableBrokerContext.RestartCurrent(portableRoot,
+                    PortableBrokerContext.Current?.Ports);
+                if (DS4WinWPF.App.rootHub is { } running) running.ExecuteBackendMaintenance(restart);
+                else restart();
+                Volatile.Write(ref repairRequired, 0);
+                return true;
+            }
             string destination = portableRoot == null ? ViiperSetupManager.GetCanonicalViiperExePath() :
                 ViiperEmbeddedPayload.ResolveBrokerPath(portableRoot, ViiperEmbeddedPayload.Current);
             PortableBrokerPorts preferredPorts = PortableBrokerContext.Current?.Ports;

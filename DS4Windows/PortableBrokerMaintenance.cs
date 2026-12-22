@@ -29,7 +29,8 @@ internal static class PortableBrokerMaintenance
 
     internal static bool EnsureStartupPayload(string directory)
     {
-        if (PortableLabContext.IsActive) return false;
+        // A library in the program folder; there is no broker file to restore.
+        if (PortableLabContext.IsActive || ViiperInProcess.Enabled) return false;
         string root = PortableBrokerRepair.TryGetPortableRoot(directory);
         if (root == null) return false;
         var host = new PortableBrokerProcessHost();

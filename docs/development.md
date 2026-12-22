@@ -87,15 +87,32 @@ self-contained folder removes its `Runtime` folder first, so no stale runtime
 host is left behind. `--self-contained true` still produces a package that
 needs no installed runtime.
 
-VIIPER is not a separate file in this publish: it is a gzip resource inside
-`Runtime\DS4Windows.dll`. A portable folder extracts it to
-`portable-data\VIIPER\bin\DS4ZimaViiper.exe` when it is missing or does not
-match the pinned SHA256, and installed-mode setup recreates the packaged file
-from it. A matching `viiper.exe` (beside the application, or left in `bin` by
-an older version) is used only if extraction fails.
-`extras` keeps the VIIPER licences and notices. Self-contained and
-`PublicReleasePackage` publishes still ship VIIPER as a file
-(`-p:EmbedViiperBroker` overrides the default).
+VIIPER runs inside the core in this publish (`ViiperInProcess`, on by default
+with `ZimaCore`). The publish has `Runtime\DS4ZimaViiper.dll` and no VIIPER
+executable; `extras` keeps the VIIPER licences and notices. The portable broker
+code starts and stops the library where other packages start and stop
+`viiper.exe` (`DS4Control/Viiper/ViiperInProcess.cs`), so this publish needs the
+`DS4Windows.portable` marker: installed-mode VIIPER setup has no executable to
+install from it. A Go library cannot be unloaded, but the server in it can be
+stopped and started again. Self-contained and `PublicReleasePackage` publishes
+still ship `viiper.exe` as a file; plain builds embed it compressed
+(`-p:EmbedViiperBroker` overrides).
+
+The DLL is committed as `extras/DS4ZimaViiper-x64.dll`, so publishing needs no
+Go. It is the pinned VIIPER source (`extras/VIIPER-0.1.23-SOURCE.zip`) plus the
+wrapper in `extras/viiper-inproc/host`, built on Linux or WSL with Go (the
+version in VIIPER's `go.mod`, fetched by `GOTOOLCHAIN`) and MinGW-w64
+(`x86_64-w64-mingw32-gcc`; the committed file was built with GCC 13.2):
+
+```bash
+extras/viiper-inproc/build.sh              # test, build, write the .sha256
+extras/viiper-inproc/build.sh --test-only  # run the wrapper's Go tests only
+```
+
+The same toolchain gives the same bytes. After a rebuild, set
+`ViiperSetupManager.SupportedViiperDllSha256` to the new hash; the core refuses
+to load a DLL that does not match. A `PublicReleasePackage` publish includes the
+wrapper source in `extras\viiper-inproc`.
 
 The USB/IP, HidHide and FakerInput setup programs are not in this publish.
 Setup downloads the pinned official release asset when one is needed and runs
