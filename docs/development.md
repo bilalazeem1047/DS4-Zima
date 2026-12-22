@@ -72,7 +72,7 @@ graph instead of rewriting it to a single runtime identifier.
 
 ```powershell
 dotnet restore .\DS4Windows\DS4WinWPF.csproj -p:Platform=x64 -p:SelfContained=true --locked-mode
-dotnet publish .\DS4Windows\DS4WinWPF.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained true --no-restore -o .\bin\x64\Release\output
+dotnet publish .\DS4Windows\DS4WinWPF.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained true --no-restore -p:PublicReleasePackage=true -o .\bin\x64\Release\output
 
 # Local package label only; this command does not create an official release.
 $localPackageVersion = "local-dev"

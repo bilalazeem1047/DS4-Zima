@@ -218,6 +218,7 @@ jobs:
       run: |
         dotnet publish .\DS4Windows\DS4WinWPF.csproj -c Release `
           /p:platform=x64 -r win-x64 --self-contained true --no-restore `
+          -p:PublicReleasePackage=true `
           "-p:AssemblyVersion=$env:BINARY_VERSION" `
           "-p:FileVersion=$env:BINARY_VERSION" `
           "-p:Version=$env:PACKAGE_VERSION" `

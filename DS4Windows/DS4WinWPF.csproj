@@ -12,6 +12,12 @@
 		<ApplicationManifest>app.manifest</ApplicationManifest>
 		<StartupObject>DS4WinWPF.App</StartupObject>
 		<NeutralLanguage>en</NeutralLanguage>
+		<!-- DS4 Zima's UI is English-only and the core runs headless, so a plain
+		     publish ships no translated satellites and no VIIPER source archive.
+		     Public releases pass -p:PublicReleasePackage=true to keep both
+		     (language packs; GPL corresponding source). Builds and tests are
+		     unaffected. -->
+		<SatelliteResourceLanguages Condition="'$(_IsPublishing)' == 'true' and '$(PublicReleasePackage)' != 'true'">en</SatelliteResourceLanguages>
 		<RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
 		<EnableNETAnalyzers>false</EnableNETAnalyzers>
 		<!-- DS4Windows is a latency-sensitive desktop/media client. Server GC
@@ -77,6 +83,35 @@
 		<None Remove="libs\x64\**" Condition="'$(Platform)' != 'x64'" />
 		<None Remove="libs\x86\**" Condition="'$(Platform)' != 'x86'" />
 	</ItemGroup>
+
+	<!-- SatelliteResourceLanguages only filters package and runtime
+	     translations; drop this project's own translated .resx files too, so
+	     no satellite is built or listed in deps.json. English is embedded in
+	     the main assembly and remains the fallback. -->
+	<Target Name="TrimTranslatedResources" AfterTargets="SplitResourcesByCulture"
+		Condition="'$(_IsPublishing)' == 'true' and '$(PublicReleasePackage)' != 'true'">
+		<ItemGroup>
+			<EmbeddedResource Remove="@(EmbeddedResource)"
+				Condition="'%(EmbeddedResource.WithCulture)' == 'true'" />
+		</ItemGroup>
+	</Target>
+
+	<!-- Managed-debugger support only: attaching a debugger (mscordbi), the
+	     versioned duplicate of the DAC that debuggers look up by name, and the
+	     Windows PDB reader. mscordaccore.dll and createdump.exe stay so crash
+	     dumps (createdump/WER) keep working. Removing the items here also keeps
+	     them out of DS4Windows.deps.json. -->
+	<Target Name="TrimDebuggerSupportFiles" AfterTargets="ResolveRuntimePackAssets"
+		Condition="'$(SelfContained)' == 'true' and '$(Configuration)' == 'Release'">
+		<ItemGroup>
+			<_DebuggerSupportFile Include="@(RuntimePackAsset)"
+				Condition="'%(Filename)%(Extension)' == 'mscordbi.dll' or
+					$([System.String]::Copy('%(Filename)').StartsWith('mscordaccore_')) or
+					$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.DiaSymReader.Native.'))" />
+			<RuntimePackAsset Remove="@(_DebuggerSupportFile)" />
+			<ReferenceCopyLocalPaths Remove="@(_DebuggerSupportFile)" />
+		</ItemGroup>
+	</Target>
 
 	<!-- Bind the normal Windows apphost to the self-contained runtime directory. -->
 	<Target Name="OrganizeSelfContainedPublish" AfterTargets="ComputeFilesToPublish"
@@ -146,8 +181,26 @@
 			Encoding="ASCII" />
 	</Target>
 
+	<!-- Republishing over a portable folder that already runs this exact
+	     broker as viiper.exe would leave two identical 9 MB copies. Keep the
+	     one in use; the sidecar stays. If viiper.exe is later damaged, repair
+	     downloads the pinned release instead of copying from extras. A clean
+	     publish (release, MSI, post-build.py) never has viiper.exe here. -->
+	<Target Name="RemoveDuplicatePortableViiper" AfterTargets="Publish"
+		DependsOnTargets="GenerateViiperPackageChecksum"
+		Condition="Exists('$(PublishDir)DS4Windows.portable') and Exists('$(PublishDir)viiper.exe')">
+		<GetFileHash Files="$(PublishDir)viiper.exe" Algorithm="SHA256">
+			<Output TaskParameter="Hash" PropertyName="_PortableViiperHash" />
+		</GetFileHash>
+		<GetFileHash Files="$(_BundledViiperPath)" Algorithm="SHA256">
+			<Output TaskParameter="Hash" PropertyName="_DuplicateViiperHash" />
+		</GetFileHash>
+		<Delete Condition="'$(_PortableViiperHash)' == '$(_DuplicateViiperHash)'"
+			Files="$(_BundledViiperPath)" />
+	</Target>
+
 	<Target Name="GenerateManagedFileManifest" AfterTargets="Publish"
-		DependsOnTargets="GenerateReleaseChannelMarker;GenerateViiperPackageChecksum">
+		DependsOnTargets="GenerateReleaseChannelMarker;GenerateViiperPackageChecksum;RemoveDuplicatePortableViiper">
 		<ItemGroup>
 			<_ManagedPackageFile Include="$(PublishDir)**\*"
 				Exclude="$(PublishDir).ds4windows-managed-files.txt" />
@@ -210,7 +263,8 @@
 		<Content Include="..\extras\VIIPER-0.1.23-SOURCE.zip">
 			<Link>extras\VIIPER-0.1.23-SOURCE.zip</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(PublicReleasePackage)' == 'true'">PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(PublicReleasePackage)' != 'true'">Never</CopyToPublishDirectory>
 		</Content>
 		<Content Include="..\extras\VIIPER-0.1.23-BUILD-NOTES.txt">
 			<Link>extras\VIIPER-0.1.23-BUILD-NOTES.txt</Link>
