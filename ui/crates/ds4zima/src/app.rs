@@ -82,7 +82,8 @@ pub struct App {
     pub data_dir: PathBuf,
     pub accent_pick: Option<Color32>,
     pub keeper: window::Keeper,
-    pub expanded: HashSet<u32>,
+    /// Live input drawings on the controller cards, all at once.
+    pub live: bool,
     pub subscribed: HashSet<u32>,
     pub pending: HashMap<u32, Pending>,
     pub editor: Option<crate::pages::editor::Editor>,
@@ -134,6 +135,7 @@ impl App {
             _ => Page::Controllers,
         };
         let joy = JoyUi::new(&data_dir);
+        let live = expand || crate::pages::live_pad::load_on(&data_dir);
         App {
             core,
             model: Model::default(),
@@ -141,7 +143,7 @@ impl App {
             data_dir,
             accent_pick: pick,
             keeper: window::Keeper::new(place),
-            expanded: if expand { (0..8).collect() } else { HashSet::new() },
+            live,
             subscribed: HashSet::new(),
             pending: HashMap::new(),
             editor: None,
@@ -367,13 +369,12 @@ impl App {
         }
     }
 
-    /// Live input only for expanded cards on the Controllers page.
+    /// Live input for every card while it is on and the Controllers page shows.
     fn sync_subscriptions(&mut self) {
         let want: HashSet<u32> = if self.shell.hidden {
             HashSet::new()
-        } else if self.page == Page::Controllers && self.model.is_connected() {
-            let alive: HashSet<u32> = self.model.controllers.iter().map(|c| c.index).collect();
-            self.expanded.iter().copied().filter(|i| alive.contains(i)).collect()
+        } else if self.page == Page::Controllers && self.model.is_connected() && self.live {
+            self.model.cards().iter().map(|g| g.owner().index).collect()
         } else if self.model.is_connected() && self.editor.as_ref().is_some_and(|e| e.wants_live_input()) {
             self.editing_controller().into_iter().collect()
         } else {
@@ -527,7 +528,10 @@ impl App {
             if refresh_button(ui).clicked() {
                 self.core.restart();
             }
-            // Buttons added here sit to the left of refresh (live input toggle).
+            if crate::pages::live_pad::live_button(ui, self.live).clicked() {
+                self.live = !self.live;
+                crate::pages::live_pad::save_on(&self.data_dir, self.live);
+            }
         });
     }
 
@@ -673,7 +677,7 @@ mod tests {
             }
         }
         assert!(app.model.have_snapshot, "mock snapshot arrived");
-        app.expanded.extend([0, 1, 3]);
+        app.live = true;
         let pages = [
             Page::Controllers,
             Page::Profiles,
@@ -702,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn input_is_subscribed_only_while_expanded_on_the_controllers_page() {
+    fn input_is_subscribed_only_while_live_on_the_controllers_page() {
         let (ctx, mut app) = app("ds4zima-smoke-2");
         let mut t = 0.0;
         for _ in 0..30 {
@@ -713,18 +717,34 @@ mod tests {
                 break;
             }
         }
-        app.expanded.insert(0);
+        app.live = true;
         frame(&ctx, &mut app, t + 0.1);
-        assert!(app.subscribed.contains(&0));
+        // one per card: the pair's other half is not subscribed
+        assert_eq!(app.subscribed, HashSet::from([0, 1, 3, 4, 5]));
         app.page = Page::Log;
         frame(&ctx, &mut app, t + 0.2);
         assert!(app.subscribed.is_empty());
         app.page = Page::Controllers;
         frame(&ctx, &mut app, t + 0.3);
         assert!(app.subscribed.contains(&0));
-        app.expanded.clear();
+        app.live = false;
         frame(&ctx, &mut app, t + 0.4);
         assert!(app.subscribed.is_empty());
+    }
+
+    /// The one button at the top right turns live input on and off, and it is remembered.
+    #[test]
+    fn the_live_button_toggles_all_and_persists() {
+        let mut w = Win::new("ds4zima-live-button");
+        assert!(!w.app.live);
+        // just left of the refresh button
+        let button = egui::pos2(w.size.x - 32.0 - 32.0 - w.ctx.global_style().spacing.item_spacing.x - 16.0, 8.0 + 16.0);
+        w.click_at(button);
+        w.settle();
+        assert!(w.app.live && crate::pages::live_pad::load_on(&w.app.data_dir));
+        assert!(w.app.subscribed.len() > 1);
+        w.click_at(button);
+        assert!(!w.app.live && !crate::pages::live_pad::load_on(&w.app.data_dir));
     }
 
     // ---- Joy-Con link / unlink ----
@@ -839,7 +859,7 @@ mod tests {
     #[test]
     fn hidden_in_the_tray_takes_no_live_input() {
         let mut w = Win::new("ds4zima-hidden");
-        w.app.expanded.insert(0);
+        w.app.live = true;
         w.settle();
         assert!(w.app.subscribed.contains(&0));
         w.app.shell.hidden = true;
@@ -970,14 +990,14 @@ mod tests {
         w.size = vec2(720.0, 1800.0);
         w.settle();
         w.fits();
-        w.app.expanded.extend([0, 1, 4]);
+        w.app.live = true;
         w.settle();
         w.click("Link");
         w.settle();
         // only left Joy-Cons left: no Link button, a plain instruction instead
         w.app.model.controllers.retain(|c| c.joy_con.as_ref().is_none_or(|j| j.side == crate::protocol::Side::L && !j.linked));
         crate::model::refresh_can_link(&mut w.app.model.controllers);
-        w.app.expanded.clear();
+        w.app.live = false;
         w.settle();
         w.fits();
         assert_eq!(w.count("Link"), 0);

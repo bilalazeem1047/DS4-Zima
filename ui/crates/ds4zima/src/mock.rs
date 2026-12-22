@@ -578,8 +578,12 @@ pub fn fake_input(index: u32, t: f32) -> Input {
         l2: trig(t * 0.9 + ph),
         r2: trig(t * 0.6 + ph),
         buttons: (1u32 << step) | if ((t * 3.0) as u32) % 5 == 0 { 1 } else { 0 },
-        gyro: [(t + ph).sin(), (t * 0.5).cos(), 0.0],
-        accel: [0.0, 0.0, 1.0],
+        gyro: [20.0 * (t * 0.7 + ph).cos(), 45.0 * (t * 1.1 + ph).sin(), 25.0 * (t * 0.9 + ph).cos()],
+        // gravity for a pad rocking side to side and nodding
+        accel: {
+            let (roll, pitch) = (0.35 * (t * 0.9 + ph).sin(), 0.35 * (t * 0.7 + ph).sin());
+            [roll.sin() * pitch.cos(), -roll.cos() * pitch.cos(), -pitch.sin()]
+        },
     }
 }
 
