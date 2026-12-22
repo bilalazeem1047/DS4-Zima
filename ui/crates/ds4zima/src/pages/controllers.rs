@@ -10,6 +10,25 @@ use zima_ui::{theme::*, *};
 /// How long a pair takes to join or split on screen.
 const FX_SECS: f32 = 0.3;
 const CARD_GAP: f32 = 16.0;
+/// Below this page width a card stacks: details on top, the live drawing under them.
+const STACK_BELOW: f32 = 900.0;
+/// Narrowest details column beside the live drawing.
+const COLUMN_MIN: f32 = 260.0;
+const COLUMN_GAP: f32 = 16.0;
+/// Room for the two round buttons at the end of the name row.
+const ACTIONS_W: f32 = 80.0;
+const NAME_GAP: f32 = 8.0;
+const PROFILE_W: f32 = 184.0;
+/// What a card adds around its content (margins and edge).
+const CARD_CHROME: f32 = 34.0;
+/// Shortest room offered to the live drawing, however low the window is.
+const PAD_MIN_H: f32 = 240.0;
+
+/// The width of the details column when the card's content is `width` wide,
+/// or `None` when the card is too narrow for two columns.
+fn column_width(width: f32) -> Option<f32> {
+    (width + CARD_CHROME >= STACK_BELOW).then(|| (width / 3.0).max(COLUMN_MIN).floor())
+}
 
 /// One entry of the page: a card, or two cards joining or splitting.
 enum Item {
@@ -188,7 +207,6 @@ impl App {
     fn controller_card(&mut self, ui: &mut Ui, g: &CardGroup, dragging: Option<u32>, frozen: bool) -> Rect {
         let c = g.main.clone();
         let o = g.owner().clone();
-        let profiles = self.model.profiles.clone();
         let joy = c.joy_con.clone();
         let standalone = !frozen && g.is_standalone_joycon();
         let ctx = ui.ctx().clone();
@@ -205,65 +223,45 @@ impl App {
                 }
             }
         }
+        // the most a card can be tall and still be seen whole
+        let room = ui.clip_rect().height() - CARD_CHROME;
         let resp = card(ui, |ui| {
             if grip {
                 // selectable text would swallow the drag
                 ui.style_mut().interaction.selectable_labels = false;
             }
-            let narrow = ui.available_width() < 640.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
-                if let Some(j) = &joy {
-                    let art = match &g.other {
-                        Some(r) => Art::Pair { l: &c, r },
-                        None => Art::Single { c: &c, side: j.side, sideways: j.hold == Hold::Horizontal },
-                    };
-                    joycon_art(ui, art, if dragging == Some(c.index) { 0.45 } else { 1.0 });
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 12.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        ui.set_min_height(32.0);
-                        let title = if g.is_pair() && g.other.is_some() { "Joy-Con pair".to_owned() } else { c.name.clone() };
-                        ui.label(RichText::new(title).size(TEXT_TITLE).color(Color32::WHITE));
-                        self.card_status(ui, &c, g.other.as_ref(), o.index);
-                        if !frozen && !narrow {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.card_actions(ui, g));
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 16.0;
-                        if frozen {
-                            ui.label(RichText::new(&o.profile).size(TEXT_LABEL).color(text_body()));
-                        } else if let Some(i) = dropdown(ui, ("profile", o.index), &o.profile, &profiles, 184.0) {
-                            let name = profiles[i].clone();
-                            self.send(Req::SetProfile { index: o.index, profile: name.clone() });
-                            if let Some(m) = self.model.controllers.iter_mut().find(|m| m.index == o.index) {
-                                m.profile = name;
-                            }
-                        }
-                        let text = match o.output_slot {
-                            Some(s) => format!("{} (slot {s})", o.output_type.label()),
-                            None => "No output".to_owned(),
-                        };
-                        ui.label(RichText::new(text).size(TEXT_LABEL).color(text_second()));
-                    });
-                });
-            });
-            if !frozen && narrow {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.card_actions(ui, g)));
+            if !(self.live && !frozen) {
+                self.card_details(ui, g, dragging, frozen, false);
+                return;
             }
-            if let Some(j) = joy.as_ref().filter(|j| !j.linked) {
-                ui.add_space(16.0);
-                self.hold_row(ui, c.index, j.hold, frozen);
-            }
-            if self.live && !frozen {
-                ui.add_space(16.0);
-                if live_pad(ui, &c, g.is_pair(), self.model.inputs.get(&o.index)) {
-                    self.open_light_picker(&o, c.color.as_deref());
+            let full = ui.available_width();
+            let clicked = match column_width(full) {
+                Some(left) => {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+                        ui.allocate_ui_with_layout(vec2(left, 0.0), Layout::top_down(Align::Min), |ui| {
+                            ui.set_width(left);
+                            self.card_details(ui, g, dragging, frozen, true);
+                        });
+                        let right = full - left - COLUMN_GAP;
+                        ui.allocate_ui_with_layout(vec2(right, 0.0), Layout::top_down(Align::Min), |ui| {
+                            ui.set_width(right);
+                            live_pad(ui, &c, g.is_pair(), self.model.inputs.get(&o.index), room.max(PAD_MIN_H))
+                        })
+                        .inner
+                    })
+                    .inner
                 }
+                None => {
+                    let top = ui.cursor().top();
+                    self.card_details(ui, g, dragging, frozen, false);
+                    ui.add_space(16.0);
+                    let left_over = room - (ui.cursor().top() - top);
+                    live_pad(ui, &c, g.is_pair(), self.model.inputs.get(&o.index), left_over.max(PAD_MIN_H))
+                }
+            };
+            if clicked {
+                self.open_light_picker(&o, c.color.as_deref());
             }
         });
         let rect = resp.response.rect;
@@ -274,24 +272,121 @@ impl App {
         rect
     }
 
+    /// Name and status, profile, output and the Joy-Con controls. As a
+    /// `column` beside the live drawing they go one under the other.
+    fn card_details(&mut self, ui: &mut Ui, g: &CardGroup, dragging: Option<u32>, frozen: bool, column: bool) {
+        let c = g.main.clone();
+        let o = g.owner().clone();
+        ui.spacing_mut().item_spacing.y = 12.0;
+        let width = ui.available_width();
+        let title = if g.is_pair() && g.other.is_some() { "Joy-Con pair".to_owned() } else { c.name.clone() };
+        // identify and disconnect end the name row, or go above it when it is full
+        let inline = self.name_row_width(ui, &title, &c, g.other.as_ref(), o.index) + ACTIONS_W <= width;
+        if !frozen && !inline {
+            ui.allocate_ui_with_layout(vec2(width, 32.0), Layout::right_to_left(Align::Center), |ui| self.card_actions(ui, g));
+        }
+        let name_row = |app: &mut Self, ui: &mut Ui| {
+            ui.spacing_mut().item_spacing = vec2(NAME_GAP, 4.0);
+            ui.set_min_height(32.0);
+            if let Some(j) = &c.joy_con {
+                let art = match &g.other {
+                    Some(r) => Art::Pair { l: &c, r },
+                    None => Art::Single { c: &c, side: j.side, sideways: j.hold == Hold::Horizontal },
+                };
+                joycon_art(ui, art, if dragging == Some(c.index) { 0.45 } else { 1.0 });
+            }
+            ui.label(RichText::new(&title).size(TEXT_TITLE).color(Color32::WHITE));
+            // two batteries would break apart mid-line: give a pair's status its own
+            if !inline && g.other.is_some() {
+                ui.end_row();
+            }
+            app.card_status(ui, &c, g.other.as_ref(), o.index);
+        };
+        if inline {
+            ui.horizontal(|ui| {
+                name_row(self, ui);
+                if !frozen {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.card_actions(ui, g));
+                }
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| name_row(self, ui));
+        }
+        let text = match o.output_slot {
+            Some(s) => format!("{} (slot {s})", o.output_type.label()),
+            None => "No output".to_owned(),
+        };
+        let output = RichText::new(text).size(TEXT_LABEL).color(text_second());
+        let layout = if column { Layout::top_down(Align::Min) } else { Layout::left_to_right(Align::Center).with_main_wrap(true) };
+        ui.allocate_ui_with_layout(vec2(width, 32.0), layout, |ui| {
+            ui.spacing_mut().item_spacing = vec2(16.0, 12.0);
+            if frozen {
+                ui.label(RichText::new(&o.profile).size(TEXT_LABEL).color(text_body()));
+            } else if let Some(i) = dropdown(ui, ("profile", o.index), &o.profile, &self.model.profiles, PROFILE_W) {
+                let name = self.model.profiles[i].clone();
+                self.send(Req::SetProfile { index: o.index, profile: name.clone() });
+                if let Some(m) = self.model.controllers.iter_mut().find(|m| m.index == o.index) {
+                    m.profile = name;
+                }
+            }
+            ui.label(output);
+        });
+        if !frozen && c.joy_con.is_some() {
+            ui.horizontal_wrapped(|ui| self.link_controls(ui, g));
+        }
+        if let Some(j) = c.joy_con.as_ref().filter(|j| !j.linked) {
+            self.hold_row(ui, c.index, j.hold, frozen);
+        }
+    }
+
+    /// About how wide the name row is, without the buttons at its end.
+    fn name_row_width(&self, ui: &Ui, title: &str, c: &Controller, other: Option<&Controller>, owner: u32) -> f32 {
+        let text = |s: String, size: f32| ui.painter().layout_no_wrap(s, FontId::proportional(size), Color32::WHITE).size().x + NAME_GAP;
+        let battery = |c: &Controller| 28.0 + NAME_GAP + text(format!("{}%", c.battery), TEXT_LABEL) + if c.charging { 20.0 + NAME_GAP } else { 0.0 };
+        let mut w = text(title.to_owned(), TEXT_TITLE) + 20.0 + NAME_GAP + battery(c);
+        if c.joy_con.is_some() {
+            w += 64.0 + NAME_GAP;
+        }
+        if let Some(o) = other {
+            w += battery(o) + 2.0 * (text("R".to_owned(), TEXT_NOTE) + NAME_GAP);
+        }
+        if let Some(l) = self.model.links.get(&owner) {
+            w += text(format!("{:.1} ms", l.latency_ms), TEXT_BODY);
+            if l.drops_last_hour > 0 {
+                w += text(format!("{} drops/hour", l.drops_last_hour), TEXT_NOTE);
+            }
+        }
+        w
+    }
+
     /// How a Joy-Con on its own is held, with what that does to its buttons.
     fn hold_row(&mut self, ui: &mut Ui, index: u32, hold: Hold, frozen: bool) {
         let sideways = hold == Hold::Horizontal;
-        ui.horizontal(|ui| {
+        let one_row = ui.available_width() >= 420.0;
+        let pick = |app: &mut Self, ui: &mut Ui| {
             ui.label(caption("Hold"));
             let glyph = |p: &egui::Painter, at: egui::Pos2, col: Color32, i: usize| paint_hold_glyph(p, at, col, i == 1);
             ui.add_enabled_ui(!frozen, |ui| {
                 let labels = [hold_label(Hold::Vertical), hold_label(Hold::Horizontal)];
                 if let Some(i) = segmented(ui, &labels, usize::from(sideways), Some(&glyph)) {
-                    self.joycon_set_hold(index, if i == 1 { Hold::Horizontal } else { Hold::Vertical });
+                    app.joycon_set_hold(index, if i == 1 { Hold::Horizontal } else { Hold::Vertical });
                 }
             });
-            if sideways {
+        };
+        let buttons = |ui: &mut Ui| {
+            ui.label(caption("Buttons"));
+            face_diagram(ui);
+        };
+        ui.horizontal(|ui| {
+            pick(self, ui);
+            if sideways && one_row {
                 ui.add_space(16.0);
-                ui.label(caption("Buttons"));
-                face_diagram(ui);
+                buttons(ui);
             }
         });
+        if sideways && !one_row {
+            ui.horizontal(buttons);
+        }
     }
 
     /// Connection, battery and signal, on the row of the controller's name.
@@ -303,28 +398,24 @@ impl App {
             Conn::Other => (Icon::Plug, "Connection unknown"),
         };
         icon_mark(ui, icon, how, text_second());
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let one = |ui: &mut Ui, tag: Option<&str>, c: &Controller| {
-                if let Some(t) = tag {
-                    ui.label(caption(t));
-                }
-                let tip = if c.charging { format!("Battery {}%, charging", c.battery) } else { format!("Battery {}%", c.battery) };
-                battery(ui, c.battery, c.charging).on_hover_text(&tip);
-                ui.label(RichText::new(format!("{}%", c.battery)).size(TEXT_LABEL).color(text_body())).on_hover_text(&tip);
-                if c.charging {
-                    icon_mark(ui, Icon::Bolt, "Charging", accent_of(ui));
-                }
-            };
-            match other {
-                Some(o) => {
-                    one(ui, Some("L"), c);
-                    ui.add_space(4.0);
-                    one(ui, Some("R"), o);
-                }
-                None => one(ui, None, c),
+        let one = |ui: &mut Ui, tag: Option<&str>, c: &Controller| {
+            if let Some(t) = tag {
+                ui.label(caption(t));
             }
-        });
+            let tip = if c.charging { format!("Battery {}%, charging", c.battery) } else { format!("Battery {}%", c.battery) };
+            battery(ui, c.battery, c.charging).on_hover_text(&tip);
+            ui.label(RichText::new(format!("{}%", c.battery)).size(TEXT_LABEL).color(text_body())).on_hover_text(&tip);
+            if c.charging {
+                icon_mark(ui, Icon::Bolt, "Charging", accent_of(ui));
+            }
+        };
+        match other {
+            Some(o) => {
+                one(ui, Some("L"), c);
+                one(ui, Some("R"), o);
+            }
+            None => one(ui, None, c),
+        }
         if let Some(l) = self.model.links.get(&owner) {
             let bad = l.drops_last_hour > 10 || l.latency_ms > 20.0;
             let col = if bad { WARN } else { text_second() };
@@ -336,10 +427,9 @@ impl App {
         }
     }
 
-    /// The pills at the top right of a card (laid out right to left).
+    /// Identify and disconnect (laid out right to left).
     fn card_actions(&mut self, ui: &mut Ui, g: &CardGroup) {
         let c = &g.main;
-        let ctx = ui.ctx().clone();
         if icon_button(ui, Icon::Power, "Disconnect").clicked() {
             self.send(Req::ControllerDisconnect { index: c.index });
             if let Some(r) = &g.other {
@@ -352,6 +442,12 @@ impl App {
                 self.send(Req::ControllerIdentify { index: r.index });
             }
         }
+    }
+
+    /// Link, Unlink, or what is missing to link.
+    fn link_controls(&mut self, ui: &mut Ui, g: &CardGroup) {
+        let c = &g.main;
+        let ctx = ui.ctx().clone();
         let Some(j) = &c.joy_con else { return };
         if j.linked {
             let r = pill_icon(ui, "Unlink", false, |p, at, col| paint_chain(p, at, true, col));
@@ -442,5 +538,20 @@ impl App {
         if !fresh && (clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.joy.picker = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wide_card_gives_a_third_to_details_and_a_narrow_one_stacks() {
+        // the default window's card, and a wider one
+        assert_eq!(column_width(1018.0), Some(339.0));
+        assert_eq!(column_width(1046.0), Some(348.0));
+        assert_eq!(column_width(STACK_BELOW - CARD_CHROME), Some(288.0));
+        // the smallest window
+        assert_eq!(column_width(558.0), None);
     }
 }

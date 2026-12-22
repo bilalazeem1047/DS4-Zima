@@ -9,9 +9,10 @@ use std::collections::VecDeque;
 use std::path::Path;
 use zima_ui::{theme::*, *};
 
-/// Width of the drawing, and the height of the slot it tilts inside.
-const WIDTH: f32 = 600.0;
-const SLOT_H: f32 = 500.0;
+/// Share of the width the level drawing takes, and how much taller than it the
+/// slot it tilts inside is.
+const FILL_W: f32 = 0.96;
+const HEADROOM: f32 = 1.1;
 /// The width the drawing's label size was chosen for.
 const TEXT_BASE_W: f32 = 320.0;
 
@@ -433,11 +434,24 @@ fn paint_transformed(ui: &Ui, shapes: Vec<Shape>, t: Warp) {
     }
 }
 
-/// Draws one controller's live view, centred in the available width. Returns
-/// true when its light was clicked (to change the colour).
-pub fn live_pad(ui: &mut Ui, c: &Controller, pair: bool, input: Option<&Input>) -> bool {
-    let width = ui.available_width().min(WIDTH);
-    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), SLOT_H * width / WIDTH), Sense::hover());
+/// The drawing's width (as `pad` measures it) and the height of its slot: as
+/// large as `avail_w` and a slot no taller than `max_h` allow.
+pub fn fit_size(avail_w: f32, max_h: f32, body: Body) -> (f32, f32) {
+    let unit = 1000.0;
+    let (slab, _) = pad::body_slab(Rect::from_min_size(Pos2::ZERO, vec2(unit, pad::height_for(unit))), body);
+    let (fx, fy) = (slab.width() / unit, slab.height() / unit);
+    let width = (avail_w * FILL_W / fx).min(max_h / (fy * HEADROOM));
+    (width, width * fy * HEADROOM)
+}
+
+/// Draws one controller's live view, filling the available width up to `max_h`
+/// tall. Returns true when its light was clicked (to change the colour).
+pub fn live_pad(ui: &mut Ui, c: &Controller, pair: bool, input: Option<&Input>, max_h: f32) -> bool {
+    let layout = layout_of(c, pair);
+    let body = body_of(layout, c);
+    let avail = ui.available_width();
+    let (width, height) = fit_size(avail, max_h, body);
+    let (slot, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
     if !ui.is_rect_visible(slot) {
         return false;
     }
@@ -448,7 +462,6 @@ pub fn live_pad(ui: &mut Ui, c: &Controller, pair: bool, input: Option<&Input>) 
     if tilt.moving() {
         ui.ctx().request_repaint();
     }
-    let layout = layout_of(c, pair);
     let trail_id = Id::unique(("live-trail", c.index));
     let mut trail: Trail = ui.ctx().data(|d| d.get_temp(trail_id)).unwrap_or_default();
     let now = ui.input(|i| i.time);
@@ -458,7 +471,6 @@ pub fn live_pad(ui: &mut Ui, c: &Controller, pair: bool, input: Option<&Input>) 
         ui.ctx().request_repaint();
     }
     let r = Rect::from_center_size(slot.center(), vec2(width, pad::height_for(width)));
-    let body = body_of(layout, c);
     let drawn = shapes(ui, r, layout, body, input, &trail, now);
     // the drawing's own bounds, which are narrower than `r` for one Joy-Con
     let used = drawn.iter().fold(Rect::NOTHING, |a, s| a.union(s.visual_bounding_rect()));
@@ -481,7 +493,9 @@ pub fn live_pad(ui: &mut Ui, c: &Controller, pair: bool, input: Option<&Input>) 
         }
     }
     if input.is_none() {
-        ui.vertical_centered(|ui| ui.label(caption("Waiting for input. Move a stick or press a button.")));
+        // in the slot's bottom margin, so the card does not change height
+        let line = Rect::from_min_max(pos2(slot.left(), slot.bottom() - 18.0), slot.max);
+        ui.put(line, egui::Label::new(caption("Waiting for input. Move a stick or press a button.")).truncate());
     }
     clicked
 }
@@ -550,6 +564,15 @@ mod tests {
         let mut t = Tilt::default();
         settle(&mut t, Some(&input([0.0, -0.94, 0.34], 0.0)));
         assert!(t.pitch < -0.3, "{t:?}");
+    }
+
+    #[test]
+    fn the_drawing_fills_its_width_until_the_height_runs_out() {
+        let body = Body::Pad { touch: true, light: None };
+        let (w, h) = fit_size(663.0, 616.0, body);
+        assert!((w * 0.92 - 663.0 * FILL_W).abs() < 0.5 && h < 616.0, "{w} {h}");
+        let (w, h) = fit_size(663.0, 300.0, body);
+        assert!((h - 300.0).abs() < 0.01 && w * 0.92 < 663.0, "{w} {h}");
     }
 
     #[test]
