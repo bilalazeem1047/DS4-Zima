@@ -82,6 +82,15 @@ self-contained folder removes its `Runtime` folder first, so no stale runtime
 host is left behind. `--self-contained true` still produces a package that
 needs no installed runtime.
 
+VIIPER is not a separate file in this publish: it is a gzip resource inside
+`Runtime\DS4Windows.dll`. A portable folder extracts it to
+`portable-data\VIIPER\bin\viiper.exe` when it is missing or does not match the
+pinned SHA256, and installed-mode setup recreates the packaged file from it. A
+matching `viiper.exe` beside the application is used only if extraction fails.
+`extras` keeps the VIIPER licences and notices. Self-contained and
+`PublicReleasePackage` publishes still ship VIIPER as a file
+(`-p:EmbedViiperBroker` overrides the default).
+
 The USB/IP, HidHide and FakerInput setup programs are not in this publish.
 Setup downloads the pinned official release asset when one is needed and runs
 it only if its SHA256 matches. `-p:BundleDriverInstallers=true` (implied by

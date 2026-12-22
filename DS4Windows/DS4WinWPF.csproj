@@ -22,6 +22,11 @@
 		     programs: setup downloads the pinned release asset when it needs one.
 		     Offline release packages (PublicReleasePackage) still carry them. -->
 		<BundleDriverInstallers Condition="'$(BundleDriverInstallers)' == ''">$(PublicReleasePackage)</BundleDriverInstallers>
+		<!-- DS4 Zima carries VIIPER compressed inside DS4Windows.dll and extracts
+		     it on demand (ViiperEmbeddedPayload). Self-contained and offline
+		     release packages keep shipping it as a file. -->
+		<EmbedViiperBroker Condition="'$(EmbedViiperBroker)' == '' and ('$(PublicReleasePackage)' == 'true' or '$(SelfContained)' == 'true')">false</EmbedViiperBroker>
+		<EmbedViiperBroker Condition="'$(EmbedViiperBroker)' == ''">true</EmbedViiperBroker>
 		<!-- Framework-dependent publishes (self-contained false) run on any
 		     installed .NET 10 Desktop Runtime, newest patch first. -->
 		<RollForward>Minor</RollForward>
@@ -132,6 +137,40 @@
 				Condition="'$(BundleDriverInstallers)' != 'true'" />
 		</ItemGroup>
 		<Delete Files="@(_UnbundledDriverInstaller)" />
+		<Delete Files="$(PublishDir)extras\VIIPER-0.1.23-x64.exe"
+			Condition="'$(EmbedViiperBroker)' == 'true'" />
+	</Target>
+
+	<UsingTask TaskName="CompressViiperPayload" TaskFactory="RoslynCodeTaskFactory"
+		AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+		<ParameterGroup>
+			<Source ParameterType="System.String" Required="true" />
+			<Destination ParameterType="System.String" Required="true" />
+		</ParameterGroup>
+		<Task>
+			<Using Namespace="System.IO" />
+			<Using Namespace="System.IO.Compression" />
+			<Code Type="Fragment" Language="cs"><![CDATA[
+				Directory.CreateDirectory(Path.GetDirectoryName(Destination));
+				using (var input = File.OpenRead(Source))
+				using (var output = File.Create(Destination))
+				using (var gzip = new GZipStream(output, CompressionLevel.Optimal))
+					input.CopyTo(gzip);
+			]]></Code>
+		</Task>
+	</UsingTask>
+
+	<Target Name="EmbedViiperPayload" BeforeTargets="AssignTargetPaths"
+		Condition="'$(EmbedViiperBroker)' == 'true'">
+		<PropertyGroup>
+			<_CompressedViiper>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)viiper.exe.gz', '$(MSBuildProjectDirectory)'))</_CompressedViiper>
+		</PropertyGroup>
+		<CompressViiperPayload Source="$(MSBuildProjectDirectory)/../extras/VIIPER-0.1.23-x64.exe"
+			Destination="$(_CompressedViiper)" />
+		<ItemGroup>
+			<EmbeddedResource Include="$(_CompressedViiper)" LogicalName="DS4Windows.viiper.exe.gz" WithCulture="false" />
+			<FileWrites Include="$(_CompressedViiper)" />
+		</ItemGroup>
 	</Target>
 
 	<!-- Keep the runtime files (self-contained) or the application assemblies
@@ -191,6 +230,9 @@
 			<_BundledViiperName>VIIPER-0.1.23-x64.exe</_BundledViiperName>
 			<_BundledViiperPath>$(PublishDir)extras\$(_BundledViiperName)</_BundledViiperPath>
 			<_BundledViiperHashPath>$(_BundledViiperPath).sha256</_BundledViiperHashPath>
+			<!-- An embedding publish ships the checksum only; installed-mode
+			     setup recreates the file from the resource. -->
+			<_BundledViiperPath Condition="'$(EmbedViiperBroker)' == 'true'">$(MSBuildProjectDirectory)/../extras/$(_BundledViiperName)</_BundledViiperPath>
 		</PropertyGroup>
 		<Error Condition="!Exists('$(_BundledViiperPath)')"
 			Text="The offline package is missing $(_BundledViiperPath)." />
@@ -211,7 +253,7 @@
 	     publish (release, MSI, post-build.py) never has viiper.exe here. -->
 	<Target Name="RemoveDuplicatePortableViiper" AfterTargets="Publish"
 		DependsOnTargets="GenerateViiperPackageChecksum"
-		Condition="Exists('$(PublishDir)DS4Windows.portable') and Exists('$(PublishDir)viiper.exe')">
+		Condition="'$(EmbedViiperBroker)' != 'true' and Exists('$(PublishDir)DS4Windows.portable') and Exists('$(PublishDir)viiper.exe')">
 		<GetFileHash Files="$(PublishDir)viiper.exe" Algorithm="SHA256">
 			<Output TaskParameter="Hash" PropertyName="_PortableViiperHash" />
 		</GetFileHash>
@@ -254,7 +296,8 @@
 		<Content Include="..\extras\VIIPER-0.1.23-x64.exe">
 			<Link>extras\VIIPER-0.1.23-x64.exe</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(EmbedViiperBroker)' != 'true'">PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(EmbedViiperBroker)' == 'true'">Never</CopyToPublishDirectory>
 		</Content>
 		<!-- Xbox output consumes this explicit deployment configuration beside
 		     the application in both portable and managed installations. -->

@@ -34,7 +34,8 @@ internal static class PortableBrokerMaintenance
         if (root == null) return false;
         var host = new PortableBrokerProcessHost();
         IReadOnlyList<PortableBrokerProcessIdentity> captured = PortableBrokerProcessHost.CaptureForRepair(host);
-        string destination = Path.Combine(root, "viiper.exe");
+        ViiperEmbeddedPayload embedded = ViiperEmbeddedPayload.Current;
+        string destination = ViiperEmbeddedPayload.ResolveBrokerPath(root, embedded);
         bool replace = !MatchesRelease(destination);
         bool conflicting = captured.Any(process => !string.Equals(process.ExecutablePath,
             destination, StringComparison.OrdinalIgnoreCase));
@@ -46,7 +47,8 @@ internal static class PortableBrokerMaintenance
                 await PrepareStartupAsync(root, ViiperSetupManager.SupportedViiperSha256,
                     new ViiperPayloadProvider().AcquireAsync, captured, host,
                     cancellationToken: token,
-                    stopCaptured: (identities, preserve) => ViiperProcessRepair.StopAsync(identities, preserve)).ConfigureAwait(false);
+                    stopCaptured: (identities, preserve) => ViiperProcessRepair.StopAsync(identities, preserve),
+                    embedded: embedded).ConfigureAwait(false);
                 return null;
             });
         return true;
@@ -60,11 +62,12 @@ internal static class PortableBrokerMaintenance
         IReadOnlyList<PortableBrokerProcessIdentity> captured,
         IPortableBrokerProcessHost processHost, Func<IEnumerable<string>> managedRoots = null,
         CancellationToken cancellationToken = default,
-        Func<IReadOnlyList<PortableBrokerProcessIdentity>, string, Task> stopCaptured = null)
+        Func<IReadOnlyList<PortableBrokerProcessIdentity>, string, Task> stopCaptured = null,
+        ViiperEmbeddedPayload embedded = null)
     {
         string root = PortableBrokerRepair.TryGetPortableRoot(directory, managedRoots)
             ?? throw new PortableBrokerStartupException("Startup recovery requires a verified normal portable folder.");
-        string destination = Path.Combine(root, "viiper.exe");
+        string destination = ViiperEmbeddedPayload.ResolveBrokerPath(root, embedded);
         bool replace = !MatchesRelease(destination, expectedSha256);
         using ViiperPayloadLease payload = replace
             ? await acquirePayload(root, cancellationToken).ConfigureAwait(false) : null;
@@ -80,7 +83,7 @@ internal static class PortableBrokerMaintenance
             // or rollback after retiring the exact captured broker identities.
             await PortableBrokerRepair.RepairAsync(root, expectedSha256,
                 _ => Task.FromResult(new ViiperPayloadLease(payload.Path)), processHost: processHost,
-                managedRoots: managedRoots).ConfigureAwait(false);
+                managedRoots: managedRoots, embedded: embedded).ConfigureAwait(false);
         }
     }
 }

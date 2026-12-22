@@ -72,11 +72,13 @@ namespace DS4Windows
         private readonly byte[] expectedHash;
         private readonly long maximumBytes;
         private readonly TimeSpan timeout;
+        private readonly ViiperEmbeddedPayload embedded;
         internal Uri DownloadUri { get; }
 
         internal ViiperPayloadProvider() : this(ProductionClient, System.IO.Path.GetTempPath(),
             ViiperSetupManager.BundledViiperName, ViiperSetupManager.SupportedViiperReleaseTag,
-            ViiperSetupManager.SupportedViiperSha256, MaximumPayloadBytes, AcquisitionTimeout)
+            ViiperSetupManager.SupportedViiperSha256, MaximumPayloadBytes, AcquisitionTimeout,
+            ViiperEmbeddedPayload.Current)
         {
         }
 
@@ -84,8 +86,10 @@ namespace DS4Windows
         // the parameterless constructor and immutable compiled constants.
         internal ViiperPayloadProvider(HttpClient client, string stagingParent,
             string fileName, string releaseTag, string sha256,
-            long maximumBytes = MaximumPayloadBytes, TimeSpan? timeout = null)
+            long maximumBytes = MaximumPayloadBytes, TimeSpan? timeout = null,
+            ViiperEmbeddedPayload embedded = null)
         {
+            this.embedded = embedded;
             this.client = client ?? throw new ArgumentNullException(nameof(client));
             if (string.IsNullOrEmpty(fileName) ||
                 fileName.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0 ||
@@ -149,6 +153,22 @@ namespace DS4Windows
                     token.ThrowIfCancellationRequested();
                     if (ownsPayload) File.Delete(payload);
                     ownsPayload = false;
+                }
+
+                if (pin == null && embedded != null)
+                {
+                    try
+                    {
+                        using Stream source = embedded.OpenDecompressed();
+                        pin = await CopyAndVerifyAsync(source, payload, null, token,
+                            () => ownsPayload = true).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is IOException || error is InvalidDataException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (ownsPayload) File.Delete(payload);
+                        ownsPayload = false;
+                    }
                 }
 
                 if (pin == null)

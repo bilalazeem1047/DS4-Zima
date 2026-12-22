@@ -1511,6 +1511,10 @@ namespace DS4Windows
             string stagedRoot = StageInstallerPackageFiles(packageExtras,
                 setupDirectory, hostExecutablePath);
             string stagedExtras = Path.Combine(stagedRoot, "extras");
+            // Packages that embed the broker carry only its checksum file.
+            string embeddedCopy = Path.Combine(stagedExtras, BundledViiperName);
+            if (!File.Exists(embeddedCopy))
+                ViiperEmbeddedPayload.Current?.EnsureAt(embeddedCopy);
             string[] requiredOfflineFiles =
             {
                 Path.Combine(stagedRoot, "DS4Windows.exe"),

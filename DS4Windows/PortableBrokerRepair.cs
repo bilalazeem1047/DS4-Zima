@@ -35,7 +35,8 @@ internal static class PortableBrokerRepair
         IPortableBrokerProcessHost processHost = null,
         Func<IEnumerable<string>> managedRoots = null,
         Action<string> inspectPath = null,
-        IPortableBrokerRepairCommitter committer = null)
+        IPortableBrokerRepairCommitter committer = null,
+        ViiperEmbeddedPayload embedded = null)
     {
         try
         {
@@ -60,7 +61,7 @@ internal static class PortableBrokerRepair
                 if (markerPin.Length > 128 || reader.ReadToEnd().TrimEnd('\r', '\n') != PortableBrokerContext.MarkerText)
                     throw new IOException("Portable package marker changed.");
 
-            string destination = Path.Combine(root, "viiper.exe");
+            string destination = ViiperEmbeddedPayload.ResolveBrokerPath(root, embedded);
             inspect(destination);
             // A healthy active context pins its image. Checking it does not
             // need a writer lock, a process query, a download or a restart.
@@ -81,6 +82,7 @@ internal static class PortableBrokerRepair
 
             using ViiperPayloadLease payload = await acquirePayload(cancellationToken).ConfigureAwait(false)
                 ?? throw new IOException("No verified VIIPER payload was supplied.");
+            Directory.CreateDirectory(Path.GetDirectoryName(destination));
             string stage = Path.Combine(root, ".viiper-repair-" + Guid.NewGuid().ToString("N") + ".tmp");
             string backup = Path.Combine(root, ".viiper-repair-" + Guid.NewGuid().ToString("N") + ".bak");
             bool committed = false, ownsStage = false;

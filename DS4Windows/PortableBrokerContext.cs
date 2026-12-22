@@ -42,6 +42,7 @@ internal sealed class PortableBrokerContext : IDisposable
 
     internal static PortableBrokerContext Current => current;
     internal static bool IsActive => current != null;
+    internal string Root { get; }
     internal string ViiperPath { get; }
     internal string KeyPath { get; }
     internal string DataPath { get; }
@@ -79,14 +80,15 @@ internal sealed class PortableBrokerContext : IDisposable
         if (current != null)
             throw new PortableBrokerStartupException("The portable broker owner was already initialized. Reopen DS4Windows.");
         current = Create(executableDirectory, ViiperSetupManager.SupportedViiperSha256,
-            new PortableBrokerProcessHost(), ReadManagedRoots);
+            new PortableBrokerProcessHost(), ReadManagedRoots, embedded: ViiperEmbeddedPayload.Current);
     }
 
     internal static void InitializeUnavailable(string executableDirectory)
     {
         if (current != null)
             throw new PortableBrokerStartupException("The portable broker owner was already initialized.");
-        current = CreateUnavailable(executableDirectory, new PortableBrokerProcessHost(), ReadManagedRoots);
+        current = CreateUnavailable(executableDirectory, new PortableBrokerProcessHost(), ReadManagedRoots,
+            ViiperEmbeddedPayload.Current);
     }
 
     internal static bool TryInitializeUnavailable(string executableDirectory, out string failure,
@@ -97,7 +99,8 @@ internal sealed class PortableBrokerContext : IDisposable
             if (current != null)
                 throw new PortableBrokerStartupException("The portable broker owner was already initialized.");
             PortableBrokerContext placeholder = (createUnavailable ?? (directory =>
-                CreateUnavailable(directory, new PortableBrokerProcessHost(), ReadManagedRoots)))(executableDirectory)
+                CreateUnavailable(directory, new PortableBrokerProcessHost(), ReadManagedRoots,
+                    ViiperEmbeddedPayload.Current)))(executableDirectory)
                 ?? throw new PortableBrokerStartupException("This folder could not be verified as a portable package.");
             current = placeholder;
             failure = null;
@@ -120,11 +123,13 @@ internal sealed class PortableBrokerContext : IDisposable
     }
 
     internal static PortableBrokerContext CreateUnavailable(string directory,
-        IPortableBrokerProcessHost processHost, Func<IEnumerable<string>> managedRoots)
+        IPortableBrokerProcessHost processHost, Func<IEnumerable<string>> managedRoots,
+        ViiperEmbeddedPayload embedded = null)
     {
         string root = FindPortableRoot(directory, managedRoots)
             ?? throw new PortableBrokerStartupException("A portable repair placeholder requires a verified portable package.");
-        return new(root, null, processHost, PortableLabContext.ValidateNoReparsePoints, pinBackend: false);
+        return new(root, null, processHost, PortableLabContext.ValidateNoReparsePoints, pinBackend: false,
+            embedded: embedded);
     }
 
     // Only the explicit repair coordinator may retire a verified borrowed
@@ -202,14 +207,14 @@ internal sealed class PortableBrokerContext : IDisposable
     // inject only the process boundary, managed-root lookup and path inspection.
     internal static PortableBrokerContext Create(string directory, string expectedDigest,
         IPortableBrokerProcessHost processHost, Func<IEnumerable<string>> managedRoots,
-        Action<string> inspectPath = null)
+        Action<string> inspectPath = null, ViiperEmbeddedPayload embedded = null)
     {
         string root = FindPortableRoot(directory, managedRoots, inspectPath);
         if (root == null) return null;
         try
         {
             PortableBrokerContext context = new(root, expectedDigest, processHost,
-                inspectPath ?? PortableLabContext.ValidateNoReparsePoints);
+                inspectPath ?? PortableLabContext.ValidateNoReparsePoints, embedded: embedded);
             try { context.FindCompatibleCandidate(); return context; }
             catch { context.Dispose(); throw; }
         }
@@ -260,11 +265,16 @@ internal sealed class PortableBrokerContext : IDisposable
         UiText.Get("DS4Windows could not verify this portable folder. Extract a fresh copy of the portable ZIP to a writable local folder outside Program Files and the Windows folder, then open DS4Windows from there.");
 
     private PortableBrokerContext(string root, string expectedDigest,
-        IPortableBrokerProcessHost processHost, Action<string> inspect, bool pinBackend = true)
+        IPortableBrokerProcessHost processHost, Action<string> inspect, bool pinBackend = true,
+        ViiperEmbeddedPayload embedded = null)
     {
         host = processHost;
         validatePath = inspect;
-        ViiperPath = Path.Combine(root, "viiper.exe");
+        Root = root;
+        // A repair placeholder names the broker without writing anything.
+        ViiperPath = embedded == null ? Path.Combine(root, "viiper.exe")
+            : pinBackend ? ViiperEmbeddedPayload.ResolveBrokerPath(root, embedded)
+            : ViiperEmbeddedPayload.ExtractedPath(root);
         DataPath = Path.Combine(root, "portable-data", "VIIPER");
         KeyPath = Path.Combine(DataPath, "viiper.key.txt");
         ConfigPath = Path.Combine(DataPath, "viiper.json");

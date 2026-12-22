@@ -30,10 +30,10 @@ internal static class ViiperRecovery
             // accidentally select the installed broker during the transaction.
             string portableRoot = PortableBrokerRepair.TryGetPortableRoot(Global.exedirpath);
             if (PortableBrokerContext.Current is { } current &&
-                !string.Equals(Path.GetDirectoryName(current.ViiperPath), portableRoot, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(current.Root, portableRoot, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("This portable folder's identity changed. Restore its portable marker before repairing; no installed copy was changed.");
             string destination = portableRoot == null ? ViiperSetupManager.GetCanonicalViiperExePath() :
-                Path.Combine(portableRoot, "viiper.exe");
+                ViiperEmbeddedPayload.ResolveBrokerPath(portableRoot, ViiperEmbeddedPayload.Current);
             PortableBrokerPorts preferredPorts = PortableBrokerContext.Current?.Ports;
             PortableRepairProgress.Run<object>(owner,
                 "Checking VIIPER and restoring the matching version if needed. DS4Windows will stay open; controller output may pause briefly.",
@@ -59,7 +59,8 @@ internal static class ViiperRecovery
                                     ViiperProcessRepair.StopAsync(capturedProcesses).GetAwaiter().GetResult();
                                 if (replace)
                                     PortableBrokerRepair.RepairAsync(portableRoot, ViiperSetupManager.SupportedViiperSha256,
-                                        _ => Task.FromResult(new ViiperPayloadLease(payload.Path))).GetAwaiter().GetResult();
+                                        _ => Task.FromResult(new ViiperPayloadLease(payload.Path)),
+                                        embedded: ViiperEmbeddedPayload.Current).GetAwaiter().GetResult();
                                 PortableBrokerContext.Initialize(portableRoot);
                                 PortableBrokerContext.Current.StartAndWaitUntilReady(preferredPorts);
                             }
