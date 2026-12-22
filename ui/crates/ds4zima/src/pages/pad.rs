@@ -57,32 +57,33 @@ pub fn hotspots(r: Rect) -> Vec<Hot> {
     let at = |x: f32, y: f32| pos2(r.left() + w * x, r.top() + w * y);
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(at(x0, y0), at(x1, y1));
     let mut v = vec![];
-    // triggers and bumpers
-    v.push(Hot { control: "L2", shape: Shp::Rect(rect(0.11, 0.030, 0.31, 0.095), 6.0), glyph: Glyph::None });
-    v.push(Hot { control: "R2", shape: Shp::Rect(rect(0.69, 0.030, 0.89, 0.095), 6.0), glyph: Glyph::None });
-    v.push(Hot { control: "L1", shape: Shp::Rect(rect(0.10, 0.110, 0.32, 0.155), 6.0), glyph: Glyph::None });
-    v.push(Hot { control: "R1", shape: Shp::Rect(rect(0.68, 0.110, 0.90, 0.155), 6.0), glyph: Glyph::None });
+    // the top band is as tall as the touchpad: trigger over bumper on each side
+    let [_, top, _, bottom] = TOUCHPAD;
+    let half = (bottom - top - SHOULDER_GAP) / 2.0;
+    for (control, x, y) in [("L2", SHOULDER_X, top), ("R2", 1.0 - SHOULDER_X - SHOULDER_W, top), ("L1", SHOULDER_X, bottom - half), ("R1", 1.0 - SHOULDER_X - SHOULDER_W, bottom - half)] {
+        v.push(Hot { control, shape: Shp::Rect(rect(x, y, x + SHOULDER_W, y + half), 6.0), glyph: Glyph::None });
+    }
     // touchpad: an upper strip and two halves
-    v.push(Hot { control: "TouchUpper", shape: Shp::Rect(rect(0.345, 0.195, 0.655, 0.230), 4.0), glyph: Glyph::None });
-    v.push(Hot { control: "TouchLeft", shape: Shp::Rect(rect(0.345, 0.240, 0.495, 0.360), 6.0), glyph: Glyph::None });
-    v.push(Hot { control: "TouchRight", shape: Shp::Rect(rect(0.505, 0.240, 0.655, 0.360), 6.0), glyph: Glyph::None });
-    // system buttons
-    v.push(Hot { control: "Share", shape: Shp::Rect(rect(0.250, 0.200, 0.300, 0.235), 6.0), glyph: Glyph::None });
-    v.push(Hot { control: "Options", shape: Shp::Rect(rect(0.700, 0.200, 0.750, 0.235), 6.0), glyph: Glyph::None });
-    v.push(Hot { control: "PS", shape: Shp::Circle(at(0.5, 0.475), w * 0.026), glyph: Glyph::None });
-    v.push(Hot { control: "Mute", shape: Shp::Rect(rect(0.475, 0.525, 0.525, 0.550), 5.0), glyph: Glyph::None });
+    v.push(Hot { control: "TouchUpper", shape: Shp::Rect(rect(0.345, 0.053, 0.655, 0.088), 4.0), glyph: Glyph::None });
+    v.push(Hot { control: "TouchLeft", shape: Shp::Rect(rect(0.345, 0.097, 0.495, 0.207), 6.0), glyph: Glyph::None });
+    v.push(Hot { control: "TouchRight", shape: Shp::Rect(rect(0.505, 0.097, 0.655, 0.207), 6.0), glyph: Glyph::None });
+    // system buttons: beside the top of the touchpad, and centred under it
+    v.push(Hot { control: "Share", shape: Shp::Rect(rect(0.268, 0.047, 0.303, 0.097), 6.0), glyph: Glyph::None });
+    v.push(Hot { control: "Options", shape: Shp::Rect(rect(0.697, 0.047, 0.732, 0.097), 6.0), glyph: Glyph::None });
+    v.push(Hot { control: "PS", shape: Shp::Circle(at(0.5, 0.264), w * 0.026), glyph: Glyph::None });
+    v.push(Hot { control: "Mute", shape: Shp::Rect(rect(0.475, 0.305, 0.525, 0.330), 5.0), glyph: Glyph::None });
     // sticks (the click; directions are picked in the side card)
-    v.push(Hot { control: "L3", shape: Shp::Circle(at(0.355, 0.490), w * 0.085), glyph: Glyph::None });
-    v.push(Hot { control: "R3", shape: Shp::Circle(at(0.645, 0.490), w * 0.085), glyph: Glyph::None });
+    v.push(Hot { control: "L3", shape: Shp::Circle(at(0.362, 0.430), w * 0.074), glyph: Glyph::None });
+    v.push(Hot { control: "R3", shape: Shp::Circle(at(0.638, 0.430), w * 0.074), glyph: Glyph::None });
     // d-pad
-    let (dx, dy, a) = (0.20, 0.29, 0.05);
+    let (dx, dy, a) = (0.188, 0.351, 0.058);
     v.push(Hot { control: "DpadUp", shape: Shp::Rect(rect(dx - a / 2.0, dy - a * 1.55, dx + a / 2.0, dy - a * 0.55), 4.0), glyph: Glyph::Up });
     v.push(Hot { control: "DpadDown", shape: Shp::Rect(rect(dx - a / 2.0, dy + a * 0.55, dx + a / 2.0, dy + a * 1.55), 4.0), glyph: Glyph::Down });
     v.push(Hot { control: "DpadLeft", shape: Shp::Rect(rect(dx - a * 1.55, dy - a / 2.0, dx - a * 0.55, dy + a / 2.0), 4.0), glyph: Glyph::Left });
     v.push(Hot { control: "DpadRight", shape: Shp::Rect(rect(dx + a * 0.55, dy - a / 2.0, dx + a * 1.55, dy + a / 2.0), 4.0), glyph: Glyph::Right });
     // face buttons
-    let (fx, fy, d) = (0.80, 0.29, 0.068);
-    let rr = w * 0.030;
+    let (fx, fy, d) = (0.814, 0.351, 0.077);
+    let rr = w * 0.0345;
     v.push(Hot { control: "Triangle", shape: Shp::Circle(at(fx, fy - d), rr), glyph: Glyph::Triangle });
     v.push(Hot { control: "Cross", shape: Shp::Circle(at(fx, fy + d), rr), glyph: Glyph::Cross });
     v.push(Hot { control: "Square", shape: Shp::Circle(at(fx - d, fy), rr), glyph: Glyph::Square });
@@ -92,7 +93,7 @@ pub fn hotspots(r: Rect) -> Vec<Hot> {
 
 /// Height of the drawing for a given width.
 pub fn height_for(w: f32) -> f32 {
-    w * 0.68
+    w * 0.56
 }
 
 /// Which silhouette is under the controls.
@@ -117,7 +118,12 @@ pub enum Light {
 }
 
 /// The touchpad plate, as fractions of the drawing's width (x0, y0, x1, y1).
-pub const TOUCHPAD: [f32; 4] = [0.335, 0.188, 0.665, 0.368];
+pub const TOUCHPAD: [f32; 4] = [0.335, 0.045, 0.665, 0.215];
+
+/// Triggers and bumpers: one width, this far in from each side.
+const SHOULDER_X: f32 = 0.085;
+const SHOULDER_W: f32 = 0.17;
+const SHOULDER_GAP: f32 = 0.01;
 
 /// The slab under the controls, and its corner radii.
 pub fn body_slab(r: Rect, kind: Body) -> (Rect, CornerRadius) {
@@ -125,7 +131,7 @@ pub fn body_slab(r: Rect, kind: Body) -> (Rect, CornerRadius) {
     // u8 is the largest radius egui holds
     let px = |f: f32| (w * f).min(255.0) as u8;
     let (small, big) = (px(0.10), px(0.14));
-    let slab = |x0: f32, x1: f32| Rect::from_min_max(r.left_top() + vec2(x0, 0.005) * w, r.left_top() + vec2(x1, 0.655) * w);
+    let slab = |x0: f32, x1: f32| Rect::from_min_max(r.left_top() + vec2(x0, 0.005) * w, r.left_top() + vec2(x1, 0.545) * w);
     match kind {
         Body::Pad { .. } => (slab(0.04, 0.96), CornerRadius { nw: small, ne: small, sw: px(0.17), se: px(0.17) }),
         Body::JoyConLeft(_) => (slab(0.06, 0.55), CornerRadius { nw: small, sw: big, ne: 8, se: 8 }),
@@ -139,8 +145,8 @@ pub fn light_rects(r: Rect, light: Light) -> Vec<Rect> {
     let w = r.width();
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(r.left_top() + vec2(x0, y0) * w, r.left_top() + vec2(x1, y1) * w);
     match light {
-        Light::Bar(_) => vec![rect(0.40, 0.168, 0.60, 0.181)],
-        Light::Strips(_) => vec![rect(0.314, 0.200, 0.327, 0.356), rect(0.673, 0.200, 0.686, 0.356)],
+        Light::Bar(_) => vec![rect(0.40, 0.022, 0.60, 0.035)],
+        Light::Strips(_) => vec![rect(0.314, 0.057, 0.327, 0.203), rect(0.673, 0.057, 0.686, 0.203)],
     }
 }
 
@@ -204,7 +210,7 @@ pub fn body(out: &mut Vec<Shape>, r: Rect, kind: Body) {
         out.push(Shape::rect_stroke(pad, 10.0, outline(), StrokeKind::Inside));
         match light {
             Some(light) => light_shapes(out, r, light),
-            None => out.push(Shape::rect_filled(Rect::from_min_max(r.left_top() + vec2(0.40, 0.168) * w, r.left_top() + vec2(0.60, 0.181) * w), 3.0, OFF)),
+            None => out.extend(light_rects(r, Light::Bar(OFF)).into_iter().map(|bar| Shape::rect_filled(bar, 3.0, OFF))),
         }
     }
 }
@@ -300,6 +306,18 @@ mod tests {
             assert!(CONTROLS.iter().any(|c| c.xml == h.control), "{}", h.control);
             assert!(r.contains_rect(h.shape.bounds().shrink(0.5)), "{} inside the drawing", h.control);
         }
+    }
+
+    #[test]
+    fn shoulders_match_and_fill_the_touchpad_band() {
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, height_for(400.0)));
+        let spots = hotspots(r);
+        let of = |c: &str| spots.iter().find(|h| h.control == c).unwrap().shape.bounds();
+        for c in ["L1", "R1", "R2"] {
+            assert!((of(c).width() - of("L2").width()).abs() < 0.01 && (of(c).height() - of("L2").height()).abs() < 0.01, "{c}");
+        }
+        let [_, top, _, bottom] = TOUCHPAD;
+        assert!((of("L2").top() - 400.0 * top).abs() < 0.01 && (of("L1").bottom() - 400.0 * bottom).abs() < 0.01);
     }
 
     #[test]

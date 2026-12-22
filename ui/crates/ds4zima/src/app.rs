@@ -937,9 +937,10 @@ mod tests {
         w.size = vec2(1180.0, 760.0);
         w.app.live = true;
         w.settle();
-        let bar = w.ctx.read_response(egui::Id::unique(("lightbar", 0u32, 0usize))).expect("light bar").rect.center();
         let beside = egui::pos2(40.0, 700.0);
         for round in 0..3 {
+            // the pad tilts with the mock's motion, so find the bar each time
+            let bar = w.ctx.read_response(egui::Id::unique(("lightbar", 0u32, 0usize))).expect("light bar").rect.center();
             w.click_at(bar);
             w.settle();
             assert!(w.app.light.is_some(), "round {round}: opened and stayed open");

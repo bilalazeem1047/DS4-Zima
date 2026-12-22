@@ -114,11 +114,31 @@ pub fn controls(s: Layout, r: Rect) -> Vec<Hot> {
     let [x0, y0, x1, y1] = pad::TOUCHPAD;
     v.push(Hot { control: "Touchpad", shape: Shp::Rect(rect(x0, y0, x1, y1), 10.0), glyph: Glyph::None });
     // Capture sits where the DualSense has Mute; SL and SR are on the rail side
-    v.push(Hot { control: "Capture", shape: Shp::Rect(rect(0.475, 0.525, 0.525, 0.550), 5.0), glyph: Glyph::None });
+    v.push(Hot { control: "Capture", shape: Shp::Rect(rect(0.475, 0.305, 0.525, 0.330), 5.0), glyph: Glyph::None });
     let x = if s == Layout::Right { 0.47 } else { 0.455 };
-    v.push(Hot { control: "SL", shape: Shp::Rect(rect(x, 0.20, x + 0.075, 0.245), 5.0), glyph: Glyph::None });
-    v.push(Hot { control: "SR", shape: Shp::Rect(rect(x, 0.30, x + 0.075, 0.345), 5.0), glyph: Glyph::None });
+    v.push(Hot { control: "SL", shape: Shp::Rect(rect(x, 0.165, x + 0.075, 0.210), 5.0), glyph: Glyph::None });
+    v.push(Hot { control: "SR", shape: Shp::Rect(rect(x, 0.380, x + 0.075, 0.425), 5.0), glyph: Glyph::None });
     v.retain(|h| has(s, h.control));
+    // a sideways Joy-Con has no triggers, so SL and SR take the top of the band
+    if matches!(s, Layout::Sideways(_)) {
+        let top = r.top() + w * pad::TOUCHPAD[1];
+        for h in &mut v {
+            if let ("L1" | "R1", Shp::Rect(b, rd)) = (h.control, h.shape) {
+                h.shape = Shp::Rect(b.translate(vec2(0.0, top - b.top())), rd);
+            }
+        }
+    }
+    // with no touchpad to flank, minus and plus move in towards the middle
+    if matches!(s, Layout::Switch | Layout::Plain) {
+        for h in &mut v {
+            let x = match h.control {
+                "Share" => 0.355,
+                "Options" => 0.595,
+                _ => continue,
+            };
+            h.shape = Shp::Rect(rect(x, 0.150, x + 0.050, 0.185), 6.0);
+        }
+    }
     v
 }
 
