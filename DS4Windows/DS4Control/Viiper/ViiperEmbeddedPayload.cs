@@ -47,27 +47,32 @@ namespace DS4Windows
         }
 
         internal static string ExtractedPath(string portableRoot) =>
-            Path.Combine(portableRoot, "portable-data", "VIIPER", "bin", "viiper.exe");
+            Path.Combine(portableRoot, "portable-data", "VIIPER", "bin", ViiperBrokerNames.Zima);
 
         /// <summary>
         /// The broker a portable folder runs. With an embedded payload this is
-        /// the extracted copy, restored if missing or changed; a matching
-        /// viiper.exe beside the application is used only if that fails.
+        /// the extracted copy, restored if missing or changed. If that fails, a
+        /// matching viiper.exe (beside the application, or extracted by an
+        /// older version) is used instead.
         /// </summary>
         internal static string ResolveBrokerPath(string portableRoot, ViiperEmbeddedPayload payload)
         {
-            string beside = Path.Combine(portableRoot, "viiper.exe");
+            string beside = Path.Combine(portableRoot, ViiperBrokerNames.Upstream);
             if (payload == null) return beside;
             string extracted = ExtractedPath(portableRoot);
+            string previous = Path.Combine(Path.GetDirectoryName(extracted), ViiperBrokerNames.Upstream);
             try
             {
                 payload.EnsureAt(extracted);
+                // Left by an older version; a running image stays.
+                TryDelete(previous);
                 return extracted;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 NLog.LogManager.GetCurrentClassLogger().Warn(error, "The embedded VIIPER could not be extracted.");
-                return payload.Matches(beside) ? beside : extracted;
+                if (payload.Matches(beside)) return beside;
+                return payload.Matches(previous) ? previous : extracted;
             }
         }
 

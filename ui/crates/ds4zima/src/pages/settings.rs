@@ -21,6 +21,7 @@ impl App {
         ui.add_space(16.0);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             self.appearance(ui);
+            self.window_behaviour(ui);
             if !self.model.support.is_empty() {
                 self.controller_types(ui);
             }
@@ -136,6 +137,18 @@ impl App {
     pub(crate) fn set_joycon_pairing(&mut self, mode: &str) {
         self.model.settings.insert(PAIRING.to_owned(), json!(mode));
         self.send(Req::SettingsSet { key: PAIRING.to_owned(), value: json!(mode) });
+    }
+
+    fn window_behaviour(&mut self, ui: &mut Ui) {
+        section_title(ui, "Window");
+        card(ui, |ui| {
+            row(ui, "Close button minimises to tray", |ui| {
+                let mut on = self.shell.close_to_tray;
+                if switch(ui, &mut on).changed() {
+                    self.shell.set_close_to_tray(&self.data_dir, on);
+                }
+            });
+        });
     }
 
     fn appearance(&mut self, ui: &mut Ui) {

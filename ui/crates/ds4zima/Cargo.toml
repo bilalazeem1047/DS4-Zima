@@ -15,3 +15,6 @@ serde_json = { workspace = true }
 dirs = "6"
 rfd = "0.15"
 xmltree = { version = "0.12", features = ["attribute-order"] }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.28"

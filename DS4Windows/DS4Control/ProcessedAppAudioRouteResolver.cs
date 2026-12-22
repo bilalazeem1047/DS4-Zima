@@ -268,7 +268,9 @@ namespace DS4Windows
             {
                 using Process process = Process.GetProcessById(processId);
                 return process.ProcessName.StartsWith("DS4Windows",
-                    StringComparison.OrdinalIgnoreCase);
+                        StringComparison.OrdinalIgnoreCase) ||
+                    process.ProcessName.StartsWith("DS4Zima",
+                        StringComparison.OrdinalIgnoreCase);
             }
             catch
             {

@@ -337,8 +337,10 @@ pub enum Req {
     #[serde(rename = "hello")]
     Hello { proto: u32, client: String },
     #[serde(rename = "start")]
+    #[allow(dead_code)] // no button any more; the core starts its service itself
     Start,
     #[serde(rename = "stop")]
+    #[allow(dead_code)]
     Stop,
     #[serde(rename = "restart")]
     Restart,
@@ -393,6 +395,9 @@ pub enum Req {
     LogExport { path: String },
     #[serde(rename = "ping")]
     Ping,
+    /// Asks the core process to exit (quit and refresh).
+    #[serde(rename = "shutdown")]
+    Shutdown,
 }
 
 /// A request on the wire: `{"t":..., "id":N, ...}`.

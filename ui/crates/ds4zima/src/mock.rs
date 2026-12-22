@@ -258,7 +258,7 @@ impl MockCore {
                 out.push(self.snapshot());
                 out.push(Event::Logbatch { lines: self.log.clone() });
             }
-            Req::Ping => out.push(Self::ok(id, json!({}))),
+            Req::Ping | Req::Shutdown => out.push(Self::ok(id, json!({}))),
             Req::Start | Req::Stop | Req::Restart => {
                 self.running = !matches!(req, Req::Stop);
                 let m = if self.running { "Service started" } else { "Service stopped" };
@@ -615,6 +615,13 @@ pub fn run(cmds: Receiver<Cmd>, tx: Sender<CoreEvent>, ctx: Context) {
                 }
             }
             Ok(Cmd::Retry) => {}
+            Ok(Cmd::Restart) => {
+                for ev in core.handle(1, &Req::Restart) {
+                    if !matches!(ev, Event::Ok { .. }) && !send(CoreEvent::Msg(ev)) {
+                        return;
+                    }
+                }
+            }
             Ok(Cmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }

@@ -120,7 +120,7 @@ internal static class ViiperProcessRepair
     {
         if (path == null) return null;
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
-            !Path.GetFileName(path).Equals("viiper.exe", StringComparison.OrdinalIgnoreCase))
+            !ViiperBrokerNames.IsBrokerFileName(path))
             throw new ArgumentException("The preserved image must be an explicit local VIIPER path.");
         return Path.GetFullPath(path);
     }

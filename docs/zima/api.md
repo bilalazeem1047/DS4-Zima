@@ -40,16 +40,38 @@ Settings = flat object of the user-facing global settings (see core `ZimaSetting
 - `controller.identify` `{"index":0}` (short rumble/LED flash)
 - `log.export` `{"path":"..."}`
 - `ping` -> `ok`
+- `shutdown` -> `ok`, then the core process exits (the app's Quit and
+  refresh). Not to be confused with `stop`, which only stops the controller
+  service.
 
 Unknown `t` -> `err` code `unknown`. The core never blocks the controller
 threads on the pipe: events go through a bounded queue (drop oldest `input`
 first).
 
 ## Process model
-`DS4Windows.exe --headless` starts the core with no WPF window and no tray, and
-serves the pipe. The UI (`DS4Zima.exe`) starts the core if the pipe is absent,
-and the core exits 5 s after the last client disconnects only if launched with
-`--exit-with-ui`.
+`DS4ZimaCore.exe --headless` starts the core with no WPF window and no tray, and
+serves the pipe. The core exits 5 s after the last client disconnects only if
+launched with `--exit-with-ui`.
+
+The UI (`DS4Zima.exe`) owns the core for as long as it runs; there is no start
+or stop button.
+
+- At launch it asks any core already on the pipe to `shutdown`, then starts its
+  own with `--headless --exit-with-ui`.
+- The core is put in a Windows job object with kill-on-close and no breakaway,
+  so VIIPER (`DS4ZimaViiper.exe`) and the DualSense audio helper (the core
+  relaunching itself) are in it too, and all of them end when DS4Zima ends.
+- A core that stops on its own is started again after 1, 2, 5, 10, 20, then
+  every 30 s. The delays start over after a session of 60 s.
+- The refresh button sends `shutdown` and starts a new core. Quit sends
+  `shutdown` and waits. Either way a core still running after 10 s is
+  terminated.
+
+The window's close button hides DS4Zima to the notification area (Settings,
+"Close button minimises to tray", on by default). The tray icon opens the window
+on click and has "Open DS4Zima" and "Quit". A second `DS4Zima.exe` shows the
+running one's window and exits. `DS4Zima.exe --tray` starts hidden; the
+`launchAtStartup` setting registers that in the current user's `Run` key.
 
 Before starting a framework-dependent core (no `coreclr.dll` beside it), the UI
 checks for the x64 .NET 10 Desktop Runtime. When it is missing the UI does not

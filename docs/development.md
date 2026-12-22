@@ -76,17 +76,23 @@ installer when it is missing; it never installs it by itself.
 dotnet publish .\DS4Windows\DS4WinWPF.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained false -o .\out\core
 ```
 
-The layout matches a self-contained publish (`DS4Windows.exe` beside a
-`Runtime` folder holding the application assemblies). Publishing over an older
+The layout matches a self-contained publish (an apphost beside a `Runtime`
+folder holding the application assemblies), except that this publish names the
+apphost `DS4ZimaCore.exe`, with the description "DS4 Zima core", and removes a
+`DS4Windows.exe` left in the output folder. The assemblies keep their names
+(`Runtime\DS4Windows.dll`). The `ZimaCore` property controls this; it is on by
+default for publishes that are neither self-contained nor
+`PublicReleasePackage`. Publishing over an older
 self-contained folder removes its `Runtime` folder first, so no stale runtime
 host is left behind. `--self-contained true` still produces a package that
 needs no installed runtime.
 
 VIIPER is not a separate file in this publish: it is a gzip resource inside
 `Runtime\DS4Windows.dll`. A portable folder extracts it to
-`portable-data\VIIPER\bin\viiper.exe` when it is missing or does not match the
-pinned SHA256, and installed-mode setup recreates the packaged file from it. A
-matching `viiper.exe` beside the application is used only if extraction fails.
+`portable-data\VIIPER\bin\DS4ZimaViiper.exe` when it is missing or does not
+match the pinned SHA256, and installed-mode setup recreates the packaged file
+from it. A matching `viiper.exe` (beside the application, or left in `bin` by
+an older version) is used only if extraction fails.
 `extras` keeps the VIIPER licences and notices. Self-contained and
 `PublicReleasePackage` publishes still ship VIIPER as a file
 (`-p:EmbedViiperBroker` overrides the default).

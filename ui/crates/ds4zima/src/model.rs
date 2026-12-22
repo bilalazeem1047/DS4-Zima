@@ -359,7 +359,7 @@ mod tests {
     fn losing_the_core_clears_live_input() {
         let mut m = loaded();
         m.apply(&Event::Input(crate::mock::fake_input(0, 0.0)));
-        m.set_state(ConnState::Lost);
+        m.set_state(ConnState::Restarting(String::new()));
         assert!(m.inputs.is_empty() && !m.is_connected());
     }
 

@@ -36,7 +36,7 @@ public class PortableBrokerIntegrationTests
         })
             Before(core, initialize, later);
         StringAssert.Contains(core,
-            "if (!DS4Windows.PortableBrokerContext.IsActive)\n                StartupMethods.RetargetExistingTaskToCurrentExecutable();");
+            "if (!DS4Windows.PortableBrokerContext.IsActive && !parser.Headless)\n                StartupMethods.RetargetExistingTaskToCurrentExecutable();");
     }
 
     [TestMethod]

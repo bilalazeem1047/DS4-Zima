@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using DS4Windows;
+using Microsoft.Win32;
 
 namespace DS4WinWPF.DS4Control.Zima
 {
@@ -266,29 +268,36 @@ namespace DS4WinWPF.DS4Control.Zima
             Util.LogAssistBackgroundTask(restart);
         }
 
+        // Starting with Windows means starting DS4 Zima, which starts the core.
+        // A per-user Run value needs no elevation.
+        private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunValueName = "DS4Zima";
+
+        internal static string StartupCommand(string coreRoot) =>
+            "\"" + Path.GetFullPath(Path.Combine(coreRoot, "..", "DS4Zima.exe")) + "\" --tray";
+
         private static object ReadLaunchAtStartup()
         {
-            return StartupMethods.ReadRegistrationState().RunAtStartupRequested;
+            using RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath);
+            return string.Equals(key?.GetValue(RunValueName) as string,
+                StartupCommand(ApplicationPaths.PackageRoot), StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool SetLaunchAtStartup(bool enabled)
         {
-            StartupRegistrationState current = StartupMethods.ReadRegistrationState();
-            if (current.ReadError != null)
+            using RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath);
+            if (!enabled)
             {
-                throw new ZimaException("failed", current.ReadError);
+                key.DeleteValue(RunValueName, throwOnMissingValue: false);
+                return true;
             }
 
-            StartupRegistrationChangeResult result = StartupRegistrationChange.Apply(
-                enabled ? StartupRegistrationMode.Program : StartupRegistrationMode.Disabled,
-                current, StartupMethods.ReadRegistrationState, StartupMethods.SetRegistrationMode);
-            if (!result.Success)
+            if (!File.Exists(Path.Combine(ApplicationPaths.PackageRoot, "..", "DS4Zima.exe")))
             {
-                throw new ZimaException("failed", result.Error);
+                throw new ZimaException("failed", "DS4Zima.exe was not found above the core folder.");
             }
 
-            try { ViiperSetupManager.RefreshSelectedStartupTaskAfterRunAtStartupChange(); }
-            catch (Exception ex) { AppLogger.LogToGui("Startup task refresh failed: " + ex.Message, true); }
+            key.SetValue(RunValueName, StartupCommand(ApplicationPaths.PackageRoot));
             return true;
         }
     }

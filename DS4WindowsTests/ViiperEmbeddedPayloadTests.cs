@@ -52,7 +52,7 @@ public class ViiperEmbeddedPayloadTests
     public void MissingImageIsExtractedUnderPortableData()
     {
         Assert.AreEqual(extracted, ViiperEmbeddedPayload.ResolveBrokerPath(root, Payload()));
-        Assert.AreEqual(Path.Combine(root, "portable-data", "VIIPER", "bin", "viiper.exe"), extracted);
+        Assert.AreEqual(Path.Combine(root, "portable-data", "VIIPER", "bin", "DS4ZimaViiper.exe"), extracted);
         CollectionAssert.AreEqual(Image, File.ReadAllBytes(extracted));
         CollectionAssert.AreEqual(new[] { extracted }, Files());
     }
@@ -89,7 +89,7 @@ public class ViiperEmbeddedPayloadTests
 
         CollectionAssert.AreEqual(Image, File.ReadAllBytes(extracted));
         string retired = Files().Single(path => path != extracted);
-        Assert.AreEqual("viiper.exe", Path.GetFileName(retired));
+        Assert.AreEqual("DS4ZimaViiper.exe", Path.GetFileName(retired));
         Assert.AreEqual("older running broker", File.ReadAllText(retired));
 
         // The next extraction removes it.
@@ -111,6 +111,19 @@ public class ViiperEmbeddedPayloadTests
         File.WriteAllText(beside, "not this release");
         Assert.AreEqual(extracted, ViiperEmbeddedPayload.ResolveBrokerPath(root, blocked));
         Assert.IsFalse(File.Exists(extracted));
+    }
+
+    [TestMethod]
+    public void ImageExtractedByAnOlderVersionIsAFallbackThenRemoved()
+    {
+        string previous = Path.Combine(Path.GetDirectoryName(extracted), "viiper.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(previous));
+        File.WriteAllBytes(previous, Image);
+        var blocked = Payload(move: (_, _, _) => throw new IOException("blocked"));
+        Assert.AreEqual(previous, ViiperEmbeddedPayload.ResolveBrokerPath(root, blocked));
+
+        Assert.AreEqual(extracted, ViiperEmbeddedPayload.ResolveBrokerPath(root, Payload()));
+        CollectionAssert.AreEqual(new[] { extracted }, Files());
     }
 
     [TestMethod]

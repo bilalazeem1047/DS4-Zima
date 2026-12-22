@@ -2216,7 +2216,7 @@ namespace DS4Windows
             Process[] processes;
             try
             {
-                processes = Process.GetProcessesByName("viiper");
+                processes = ViiperBrokerNames.GetBrokerProcesses();
             }
             catch
             {
@@ -2439,8 +2439,7 @@ namespace DS4Windows
             try
             {
                 using Process process = Process.GetProcessById(processId);
-                if (!string.Equals(process.ProcessName, "viiper",
-                        StringComparison.OrdinalIgnoreCase))
+                if (!ViiperBrokerNames.IsBrokerProcessName(process.ProcessName))
                 {
                     return true;
                 }

@@ -10352,7 +10352,8 @@ namespace DS4Windows
                     StringComparison.OrdinalIgnoreCase) ||
                 processName.Equals("cmd",
                     StringComparison.OrdinalIgnoreCase) ||
-                processName.Equals("viiper",
+                ViiperBrokerNames.IsBrokerProcessName(processName) ||
+                processName.StartsWith("DS4Zima",
                     StringComparison.OrdinalIgnoreCase) ||
                 processName.Equals("DS4Windows",
                     StringComparison.OrdinalIgnoreCase);

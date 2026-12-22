@@ -96,6 +96,10 @@ pub struct App {
     pub log_filter: String,
     pub log_cache: (u64, String, Vec<usize>),
     status_h: f32,
+    pub(crate) shell: crate::shell::Shell,
+    /// The notification-area icon; removed when dropped.
+    #[cfg(windows)]
+    tray: Option<tray_icon::TrayIcon>,
 }
 
 pub fn current_accent(pick: Option<Color32>) -> Color32 {
@@ -111,6 +115,7 @@ impl App {
         let pick = accent::load(&data_dir);
         apply(ctx, current_accent(pick));
         let core = crate::core::spawn(ctx, mock);
+        let shell = crate::shell::Shell::new(&data_dir);
         let (ui_tx, ui_rx) = channel();
         let mut start_section = None;
         let page = match start_page {
@@ -150,6 +155,20 @@ impl App {
             log_filter: String::new(),
             log_cache: (u64::MAX, String::new(), vec![]),
             status_h: 88.0,
+            shell,
+            #[cfg(windows)]
+            tray: None,
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn attach_tray(&mut self, ctx: &egui::Context) {
+        match crate::tray::create(ctx, self.shell.signals.clone()) {
+            Ok(tray) => {
+                self.tray = Some(tray);
+                self.shell.has_tray = true;
+            }
+            Err(e) => self.say(ctx, format!("Could not add the tray icon: {e}"), true),
         }
     }
 
@@ -350,7 +369,9 @@ impl App {
 
     /// Live input only for expanded cards on the Controllers page.
     fn sync_subscriptions(&mut self) {
-        let want: HashSet<u32> = if self.page == Page::Controllers && self.model.is_connected() {
+        let want: HashSet<u32> = if self.shell.hidden {
+            HashSet::new()
+        } else if self.page == Page::Controllers && self.model.is_connected() {
             let alive: HashSet<u32> = self.model.controllers.iter().map(|c| c.index).collect();
             self.expanded.iter().copied().filter(|i| alive.contains(i)).collect()
         } else if self.model.is_connected() && self.editor.as_ref().is_some_and(|e| e.wants_live_input()) {
@@ -406,6 +427,7 @@ impl App {
             (ConnState::Connected { .. }, false) => (WARN, "Core stopped"),
             (ConnState::Connecting | ConnState::Launching, _) => (text_faint(), "Connecting"),
             (ConnState::NeedsRuntime, _) => (WARN, "Runtime needed"),
+            (ConnState::Restarting(_), _) => (WARN, "Restarting core"),
             _ => (DANGER_TEXT, "Core not connected"),
         };
         let out = Frame::new().fill(ROW).corner_radius(radius(R_MENU)).inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -415,16 +437,6 @@ impl App {
                 ui.painter().circle_filled(r.center(), 4.0, colour);
                 ui.label(RichText::new(text).size(TEXT_BODY).color(text_body()));
             });
-            if self.model.is_connected() {
-                ui.add_space(4.0);
-                if self.model.running {
-                    if pill_button(ui, "Stop").clicked() {
-                        self.send(Req::Stop);
-                    }
-                } else if accent_button(ui, "Start").clicked() {
-                    self.send(Req::Start);
-                }
-            }
         });
         out.response.rect.height()
     }
@@ -437,6 +449,16 @@ impl App {
                     let t = if self.model.conn == ConnState::Launching { "Starting the core" } else { "Connecting to the core" };
                     ui.label(RichText::new(t).size(TEXT_SUBTITLE).color(text_body()));
                 });
+            }
+            ConnState::Restarting(why) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().color(accent_of(ui)));
+                    ui.label(RichText::new("Restarting the core").size(TEXT_SUBTITLE).color(text_body()));
+                });
+                if !why.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(secondary(&why));
+                }
             }
             ConnState::NeedsRuntime => {
                 ui.label(RichText::new("Needs .NET 10 Desktop Runtime").size(TEXT_TITLE).color(Color32::WHITE));
@@ -457,7 +479,7 @@ impl App {
             other => {
                 let why = match other {
                     ConnState::Failed(m) => m,
-                    _ => "The connection to the core was lost.".into(),
+                    _ => "The core is not connected.".into(),
                 };
                 ui.label(RichText::new("Core not running").size(TEXT_TITLE).color(Color32::WHITE));
                 ui.add_space(4.0);
@@ -475,8 +497,9 @@ impl App {
         if fade < 1.0 {
             ui.ctx().request_repaint();
         }
-        let frame = Frame::new().fill(CHROME).inner_margin(Margin { left: 32, right: 32, top: 24, bottom: 0 });
+        let frame = Frame::new().fill(CHROME).inner_margin(Margin { left: 32, right: 32, top: 8, bottom: 0 });
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            self.top_bar(ui);
             ui.set_opacity(fade);
             ui.set_max_width(ui.available_width().min(1080.0));
             if !self.model.is_connected() && self.page != Page::Settings {
@@ -494,6 +517,17 @@ impl App {
                 Page::Log => self.page_log(ui),
                 Page::Settings => self.page_settings(ui),
             }
+        });
+    }
+
+    /// The window's top-right buttons, laid out from the right.
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let size = vec2(ui.available_width(), 32.0);
+        ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if refresh_button(ui).clicked() {
+                self.core.restart();
+            }
+            // Buttons added here sit to the left of refresh (live input toggle).
         });
     }
 
@@ -527,7 +561,50 @@ impl App {
     }
 }
 
+/// A round arrow: restarts the core.
+fn refresh_button(ui: &mut Ui) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+    let response = response.on_hover_text("Restart the core");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Restart the core"));
+    if response.hovered() {
+        ui.painter().circle_filled(rect.center(), 16.0, ROW);
+    }
+    let (c, r) = (rect.center(), 7.0);
+    let colour = if response.hovered() { Color32::WHITE } else { text_body() };
+    let stroke = egui::Stroke::new(1.5, colour);
+    // three quarters of a circle, clockwise from the right, then the head
+    let arc: Vec<egui::Pos2> = (0..=24)
+        .map(|i| {
+            let a = i as f32 / 24.0 * std::f32::consts::TAU * 0.78;
+            c + vec2(a.cos(), a.sin()) * r
+        })
+        .collect();
+    let end = arc[arc.len() - 1];
+    let a = std::f32::consts::TAU * 0.78;
+    let along = vec2(-a.sin(), a.cos());
+    let out = vec2(a.cos(), a.sin());
+    ui.painter().add(egui::Shape::line(arc, stroke));
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![end + along * 4.0, end + out * 3.0, end - out * 3.0],
+        colour,
+        egui::Stroke::NONE,
+    ));
+    response
+}
+
 impl App {
+    /// Runs shown or hidden: tray and close requests, and while hidden the
+    /// core's events (the ui pass does not run then).
+    pub fn background(&mut self, ctx: &egui::Context) {
+        if self.shell.tick(ctx) {
+            self.keeper.flush(&self.data_dir, None);
+        }
+        if self.shell.hidden {
+            self.pump(ctx);
+            self.sync_subscriptions();
+        }
+    }
+
     /// One frame of the whole window.
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -547,12 +624,17 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.background(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.keeper.flush(&self.data_dir, None);
+        self.core.shutdown();
     }
 }
 
@@ -740,6 +822,29 @@ mod tests {
         fn linked(&self, i: u32) -> Option<u32> {
             self.app.model.controller(i).and_then(|c| c.joy_con.as_ref()).and_then(|j| j.partner)
         }
+    }
+
+    #[test]
+    fn no_start_or_stop_buttons_and_refresh_restarts() {
+        let mut w = Win::new("ds4zima-refresh");
+        assert_eq!((w.count("Start"), w.count("Stop")), (0, 0));
+        let (cmd_tx, cmd_rx) = channel();
+        let (_ev_tx, ev_rx) = channel();
+        w.app.core = Core::from_parts(cmd_tx, ev_rx);
+        // top right: window margin, then half the button
+        w.click_at(egui::pos2(w.size.x - 32.0 - 16.0, 8.0 + 16.0));
+        assert!(cmd_rx.try_iter().any(|c| matches!(c, crate::core::Cmd::Restart)));
+    }
+
+    #[test]
+    fn hidden_in_the_tray_takes_no_live_input() {
+        let mut w = Win::new("ds4zima-hidden");
+        w.app.expanded.insert(0);
+        w.settle();
+        assert!(w.app.subscribed.contains(&0));
+        w.app.shell.hidden = true;
+        w.app.background(&w.ctx.clone());
+        assert!(w.app.subscribed.is_empty());
     }
 
     #[test]

@@ -27,6 +27,14 @@
 		     release packages keep shipping it as a file. -->
 		<EmbedViiperBroker Condition="'$(EmbedViiperBroker)' == '' and ('$(PublicReleasePackage)' == 'true' or '$(SelfContained)' == 'true')">false</EmbedViiperBroker>
 		<EmbedViiperBroker Condition="'$(EmbedViiperBroker)' == ''">true</EmbedViiperBroker>
+		<!-- DS4 Zima's publish names the core's apphost DS4ZimaCore.exe so no
+		     process is called DS4Windows. The managed assembly keeps its name
+		     (Runtime\DS4Windows.dll), which resources and XAML refer to. Upstream
+		     style packages (self-contained or PublicReleasePackage) and plain
+		     builds and tests keep DS4Windows.exe. -->
+		<ZimaCore Condition="'$(ZimaCore)' == '' and '$(_IsPublishing)' == 'true' and '$(PublicReleasePackage)' != 'true' and '$(SelfContained)' != 'true'">true</ZimaCore>
+		<CoreHostName>DS4Windows</CoreHostName>
+		<CoreHostName Condition="'$(ZimaCore)' == 'true'">DS4ZimaCore</CoreHostName>
 		<!-- Framework-dependent publishes (self-contained false) run on any
 		     installed .NET 10 Desktop Runtime, newest patch first. -->
 		<RollForward>Minor</RollForward>
@@ -56,6 +64,12 @@
 		<PackageProjectUrl>https://github.com/Pav-Osmolski/DS4Windows</PackageProjectUrl>
 		<PackageLicenseExpression>GPL-3.0-or-later AND AGPL-3.0-only</PackageLicenseExpression>
 		<RepositoryUrl>https://github.com/Pav-Osmolski/DS4Windows</RepositoryUrl>
+	</PropertyGroup>
+
+	<!-- What Task Manager shows. Copyright, authors and licences are unchanged. -->
+	<PropertyGroup Condition="'$(ZimaCore)' == 'true'">
+		<Product>DS4 Zima core</Product>
+		<AssemblyTitle>DS4 Zima core</AssemblyTitle>
 	</PropertyGroup>
 
 	<PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -137,6 +151,8 @@
 				Condition="'$(BundleDriverInstallers)' != 'true'" />
 		</ItemGroup>
 		<Delete Files="@(_UnbundledDriverInstaller)" />
+		<Delete Files="$(PublishDir)DS4Windows.exe"
+			Condition="'$(CoreHostName)' != 'DS4Windows'" />
 		<Delete Files="$(PublishDir)extras\VIIPER-0.1.23-x64.exe"
 			Condition="'$(EmbedViiperBroker)' == 'true'" />
 	</Target>
@@ -179,7 +195,7 @@
 	<Target Name="OrganizePackagedPublish" AfterTargets="ComputeFilesToPublish"
 		Condition="'$(RuntimeIdentifier)' != '' and '$(UseAppHost)' == 'true' and '$(PublishSingleFile)' != 'true'">
 		<PropertyGroup>
-			<_PackagedAppHost>$(IntermediateOutputPath)package-apphost\$(AssemblyName).exe</_PackagedAppHost>
+			<_PackagedAppHost>$(IntermediateOutputPath)package-apphost\$(CoreHostName).exe</_PackagedAppHost>
 		</PropertyGroup>
 		<MakeDir Directories="$(IntermediateOutputPath)package-apphost" />
 		<CreateAppHost AppHostSourcePath="$(AppHostSourcePath)"
@@ -203,7 +219,7 @@
 				Condition="'%(ResolvedFileToPublish.RelativePath)' == 'DS4Windows.exe'" />
 			<ResolvedFileToPublish Include="@(_PackageRuntimeFile)" />
 			<ResolvedFileToPublish Include="$(_PackagedAppHost)">
-				<RelativePath>DS4Windows.exe</RelativePath>
+				<RelativePath>$(CoreHostName).exe</RelativePath>
 				<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
 			</ResolvedFileToPublish>
 		</ItemGroup>

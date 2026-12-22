@@ -1120,7 +1120,8 @@ namespace DS4Windows
                 processName.Equals("brave", StringComparison.OrdinalIgnoreCase) ||
                 processName.Equals("Code", StringComparison.OrdinalIgnoreCase) ||
                 processName.Equals("Codex", StringComparison.OrdinalIgnoreCase) ||
-                processName.Equals("DS4Windows", StringComparison.OrdinalIgnoreCase);
+                processName.Equals("DS4Windows", StringComparison.OrdinalIgnoreCase) ||
+                processName.StartsWith("DS4Zima", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string TruncateDiagnosticText(string text)

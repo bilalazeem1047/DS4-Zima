@@ -170,7 +170,7 @@ internal static class ViiperManagedRepair
             if (row.ProcessId <= 0 || row.StartTimeUtcTicks <= 0 || row.StartTimeUtcTicks > DateTime.MaxValue.Ticks ||
                 string.IsNullOrWhiteSpace(row.ExecutablePath) || !Path.IsPathFullyQualified(row.ExecutablePath) ||
                 row.ExecutablePath.StartsWith(@"\\", StringComparison.Ordinal) ||
-                !string.Equals(Path.GetFileName(row.ExecutablePath), "viiper.exe", StringComparison.OrdinalIgnoreCase) ||
+                !ViiperBrokerNames.IsBrokerFileName(row.ExecutablePath) ||
                 !pids.Add(row.ProcessId))
                 throw new InvalidDataException("Only complete, distinct VIIPER process identities can be authorized for repair.");
             frozen[index] = row with { ExecutablePath = Path.GetFullPath(row.ExecutablePath) };

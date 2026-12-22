@@ -532,6 +532,12 @@ namespace DS4WinWPF.DS4Control.Zima
                 case "ping":
                     return null;
 
+                case "shutdown":
+                    // The app is quitting or restarting the core. The exit is
+                    // queued on the dispatcher, so the reply is sent first.
+                    requestExit?.Invoke();
+                    return null;
+
                 case "start":
                     await host.StartServiceAsync().ConfigureAwait(false);
                     return new JsonObject { ["running"] = service.running };

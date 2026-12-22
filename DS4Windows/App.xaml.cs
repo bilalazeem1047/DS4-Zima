@@ -307,7 +307,8 @@ namespace DS4WinWPF
 
             // Preserve legacy startup retargeting before the instance probe,
             // but a marked portable package must leave installed tasks alone.
-            if (!DS4Windows.PortableBrokerContext.IsActive)
+            // The headless core never starts itself at logon (DS4Zima.exe does).
+            if (!DS4Windows.PortableBrokerContext.IsActive && !parser.Headless)
                 StartupMethods.RetargetExistingTaskToCurrentExecutable();
 
             try
@@ -638,7 +639,7 @@ namespace DS4WinWPF
                     parser.ExitWithUi,
                     () => Dispatcher.BeginInvoke((Action)(() =>
                     {
-                        logger.Info("Last UI client disconnected; exiting (--exit-with-ui).");
+                        logger.Info("Exiting: the UI asked, or the last client disconnected (--exit-with-ui).");
                         Current.Shutdown();
                     })));
                 zimaPipeServer.Start();

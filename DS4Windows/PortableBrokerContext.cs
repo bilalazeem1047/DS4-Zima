@@ -736,7 +736,7 @@ internal sealed class PortableBrokerProcessHost : IPortableBrokerProcessHost
     public IReadOnlyList<PortableBrokerProcessIdentity> Snapshot()
     {
         var result = new List<PortableBrokerProcessIdentity>();
-        Process[] processes = Process.GetProcessesByName("viiper");
+        Process[] processes = ViiperBrokerNames.GetBrokerProcesses();
         try
         {
             foreach (Process process in processes)
@@ -807,7 +807,7 @@ internal sealed class PortableBrokerProcessHost : IPortableBrokerProcessHost
     internal static void StopSelectedForRepair(string path, IPortableBrokerProcessHost processHost = null)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
-            !string.Equals(Path.GetFileName(path), "viiper.exe", StringComparison.OrdinalIgnoreCase))
+            !ViiperBrokerNames.IsBrokerFileName(path))
             throw new ArgumentException("Explicit repair requires an absolute VIIPER image path.");
         string selectedPath = Path.GetFullPath(path);
         IPortableBrokerProcessHost host = processHost ?? new PortableBrokerProcessHost();
@@ -909,7 +909,7 @@ internal sealed class PortableBrokerProcessHost : IPortableBrokerProcessHost
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
             path.StartsWith(@"\\", StringComparison.Ordinal) ||
-            !string.Equals(Path.GetFileName(path), "viiper.exe", StringComparison.OrdinalIgnoreCase))
+            !ViiperBrokerNames.IsBrokerFileName(path))
             throw new PortableBrokerStartupException("A VIIPER repair target is not an identified local viiper.exe. No unverified executable was stopped.");
         return Path.GetFullPath(path);
     }
