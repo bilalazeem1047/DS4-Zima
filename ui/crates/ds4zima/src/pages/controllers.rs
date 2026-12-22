@@ -1,5 +1,5 @@
-use super::input_strip::input_strip;
 use super::joycon_art::{face_diagram, joycon_art, paint_chain, paint_hold_glyph, paint_side_chip, shell_colour, side_letter, Art};
+use super::live_pad::live_pad;
 use crate::app::App;
 use crate::joycon::{can_drop, hold_label, show_tip, Fx};
 use crate::model::CardGroup;
@@ -188,7 +188,6 @@ impl App {
     fn controller_card(&mut self, ui: &mut Ui, g: &CardGroup, dragging: Option<u32>, frozen: bool) -> Rect {
         let c = g.main.clone();
         let o = g.owner().clone();
-        let expanded = self.expanded.contains(&o.index);
         let profiles = self.model.profiles.clone();
         let joy = c.joy_con.clone();
         let standalone = !frozen && g.is_standalone_joycon();
@@ -280,9 +279,9 @@ impl App {
                 ui.add_space(16.0);
                 self.hold_row(ui, c.index, j.hold, frozen);
             }
-            if expanded && !frozen {
+            if self.live && !frozen {
                 ui.add_space(16.0);
-                input_strip(ui, self.model.inputs.get(&o.index), g.is_pair());
+                live_pad(ui, &c, g.is_pair(), self.model.inputs.get(&o.index));
             }
         });
         let rect = resp.response.rect;
@@ -316,7 +315,6 @@ impl App {
     /// The pills at the top right of a card (laid out right to left).
     fn card_actions(&mut self, ui: &mut Ui, g: &CardGroup) {
         let c = &g.main;
-        let owner = g.owner().index;
         let ctx = ui.ctx().clone();
         if pill_button(ui, "Disconnect").clicked() {
             self.send(Req::ControllerDisconnect { index: c.index });
@@ -328,14 +326,6 @@ impl App {
             self.send(Req::ControllerIdentify { index: c.index });
             if let Some(r) = &g.other {
                 self.send(Req::ControllerIdentify { index: r.index });
-            }
-        }
-        let expanded = self.expanded.contains(&owner);
-        if pill_choice(ui, if expanded { "Hide input" } else { "Live input" }, expanded).clicked() {
-            if expanded {
-                self.expanded.remove(&owner);
-            } else {
-                self.expanded.insert(owner);
             }
         }
         let Some(j) = &c.joy_con else { return };
