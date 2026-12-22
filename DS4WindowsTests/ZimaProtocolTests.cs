@@ -83,7 +83,7 @@ namespace DS4WindowsTests
         public void BuildsInputEventShape()
         {
             DS4State state = new() { L2 = 200, R2 = 5, Cross = true, LX = 10, LY = 20, RX = 30, RY = 40 };
-            JsonObject input = ZimaProtocol.BuildInput(2, state);
+            JsonObject input = ZimaProtocol.BuildInput(2, state, InputDeviceType.DS4);
 
             Assert.AreEqual("input", (string)input["t"]);
             Assert.AreEqual(2, (int)input["index"]);
@@ -96,6 +96,32 @@ namespace DS4WindowsTests
             Assert.AreEqual(1L, (long)input["buttons"]);
             Assert.AreEqual(3, input["gyro"].AsArray().Count);
             Assert.AreEqual(3, input["accel"].AsArray().Count);
+        }
+
+        [TestMethod]
+        public void NormalisesTouchesPerTouchpadSize()
+        {
+            DS4State state = new();
+            state.TrackPadTouch0 = new DS4State.TrackPadTouch { IsActive = true, Id = 5, X = 1919, Y = 942 };
+            state.TrackPadTouch1 = new DS4State.TrackPadTouch { IsActive = false, Id = 6, X = 10, Y = 10 };
+
+            JsonArray ds4 = ZimaProtocol.BuildTouches(state, InputDeviceType.DS4);
+            Assert.AreEqual(1, ds4.Count);
+            Assert.AreEqual(5, (int)ds4[0]["id"]);
+            Assert.AreEqual(1.0, (double)ds4[0]["x"]);
+            Assert.AreEqual(1.0, (double)ds4[0]["y"]);
+
+            // the DualSense pad is taller, so the same report is higher up
+            JsonArray ds5 = ZimaProtocol.BuildTouches(state, InputDeviceType.DualSense);
+            Assert.AreEqual(0.873, (double)ds5[0]["y"], 0.001);
+
+            state.TrackPadTouch1 = new DS4State.TrackPadTouch { IsActive = true, Id = 6, X = 0, Y = 4000 };
+            JsonArray both = ZimaProtocol.BuildTouches(state, InputDeviceType.DS4);
+            Assert.AreEqual(2, both.Count);
+            Assert.AreEqual(0.0, (double)both[1]["x"]);
+            Assert.AreEqual(1.0, (double)both[1]["y"]);
+
+            Assert.AreEqual(0, ZimaProtocol.BuildTouches(state, InputDeviceType.SwitchPro).Count);
         }
 
         [TestMethod]

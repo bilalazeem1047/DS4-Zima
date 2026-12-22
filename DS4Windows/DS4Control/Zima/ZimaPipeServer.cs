@@ -1128,7 +1128,7 @@ namespace DS4WinWPF.DS4Control.Zima
                 DS4State state = service.getDS4State(i);
                 if (state == null) continue;
 
-                JsonObject message = ZimaProtocol.BuildInput(i, state);
+                JsonObject message = ZimaProtocol.BuildInput(i, state, device.DeviceType);
                 // Send on change; otherwise a 1 Hz heartbeat so the UI sees a live stream.
                 string key = message.ToJsonString();
                 if (key == lastInputKey[i] && now - lastInputSent[i] < InputHeartbeatMs) continue;

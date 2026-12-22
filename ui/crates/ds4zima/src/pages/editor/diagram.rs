@@ -10,7 +10,7 @@ pub fn show(ui: &mut Ui, width: f32, doc: &ProfileDoc, layer: Layer, selected: O
     let (rect, _) = ui.allocate_exact_size(vec2(width, pad::height_for(width)), Sense::hover());
     let accent = accent_of(ui);
     let mut shapes = vec![];
-    pad::body(&mut shapes, rect, Body::Pad { touch: true });
+    pad::body(&mut shapes, rect, Body::Pad { touch: true, light: None });
     ui.painter().extend(shapes);
     let sel_hot = selected.map(pad::hotspot_of);
     let mut clicked = None;

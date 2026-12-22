@@ -1,4 +1,4 @@
-//! Message types of the core <-> UI pipe protocol v1.2 (docs/zima/api.md).
+//! Message types of the core <-> UI pipe protocol v1.3 (docs/zima/api.md).
 #![allow(dead_code)]
 //! One JSON object per line, `t` is the type, requests carry `id`.
 use serde::{Deserialize, Serialize};
@@ -244,6 +244,18 @@ pub struct Input {
     pub gyro: [f32; 3],
     #[serde(default)]
     pub accel: [f32; 3],
+    /// Fingers on a DS4 or DualSense touchpad (v1.3), up to two.
+    #[serde(default)]
+    pub touch: Vec<Touch>,
+}
+
+/// One finger on the touchpad: 0..1 from the left and from the top. `id`
+/// changes with every new contact.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Touch {
+    pub id: u8,
+    pub x: f32,
+    pub y: f32,
 }
 
 impl Input {
@@ -549,7 +561,17 @@ mod tests {
                 assert!(i.pressed(0) && !i.pressed(1) && i.pressed(2));
                 assert_eq!(BUTTON_NAMES[0], "Cross");
                 assert_eq!(i.gyro[2], 0.3);
+                assert!(i.touch.is_empty(), "a v1.2 core sends none");
             }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_input_touches() {
+        let line = r#"{"t":"input","index":0,"lx":128,"ly":128,"rx":128,"ry":128,"l2":0,"r2":0,"buttons":0,"touch":[{"id":7,"x":0.25,"y":1}]}"#;
+        match Event::parse(line).unwrap() {
+            Event::Input(i) => assert_eq!(i.touch, vec![Touch { id: 7, x: 0.25, y: 1.0 }]),
             other => panic!("{other:?}"),
         }
     }

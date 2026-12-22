@@ -2,9 +2,10 @@
 //! the core's `input` events, tilted by the motion sensors. Also the one
 //! button that turns it on for every controller.
 use crate::pages::joycon_art::shell_colour;
-use crate::pages::pad::{self, Body, Glyph, Hot, Look, Shp};
-use crate::protocol::{Controller, Hold, Input, Kind, Side};
-use eframe::egui::{self, pos2, vec2, Id, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
+use crate::pages::pad::{self, Body, Glyph, Hot, Light, Look, Shp};
+use crate::protocol::{Controller, Hold, Input, Kind, Side, Touch};
+use eframe::egui::{self, pos2, vec2, Color32, Id, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
+use std::collections::VecDeque;
 use std::path::Path;
 use zima_ui::{theme::*, *};
 
@@ -105,11 +106,15 @@ pub fn controls(s: Layout, r: Rect) -> Vec<Hot> {
     let w = r.width();
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(r.left() + w * x0, r.top() + w * y0), pos2(r.left() + w * x1, r.top() + w * y1));
     let mut v = pad::hotspots(r);
+    // the pad has one physical click: its zones are a mapping matter (editor)
+    v.retain(|h| !h.control.starts_with("Touch"));
+    let [x0, y0, x1, y1] = pad::TOUCHPAD;
+    v.push(Hot { control: "Touchpad", shape: Shp::Rect(rect(x0, y0, x1, y1), 10.0), glyph: Glyph::None });
     // Capture sits where the DualSense has Mute; SL and SR are on the rail side
-    v.push(Hot { control: "Capture", shape: Shp::Rect(rect(0.475, 0.505, 0.525, 0.53), 5.0), glyph: Glyph::None });
+    v.push(Hot { control: "Capture", shape: Shp::Rect(rect(0.475, 0.525, 0.525, 0.550), 5.0), glyph: Glyph::None });
     let x = if s == Layout::Right { 0.47 } else { 0.455 };
-    v.push(Hot { control: "SL", shape: Shp::Rect(rect(x, 0.19, x + 0.075, 0.235), 5.0), glyph: Glyph::None });
-    v.push(Hot { control: "SR", shape: Shp::Rect(rect(x, 0.29, x + 0.075, 0.335), 5.0), glyph: Glyph::None });
+    v.push(Hot { control: "SL", shape: Shp::Rect(rect(x, 0.20, x + 0.075, 0.245), 5.0), glyph: Glyph::None });
+    v.push(Hot { control: "SR", shape: Shp::Rect(rect(x, 0.30, x + 0.075, 0.345), 5.0), glyph: Glyph::None });
     v.retain(|h| has(s, h.control));
     v
 }
@@ -119,7 +124,15 @@ fn body_of(s: Layout, c: &Controller) -> Body {
         Layout::Left => Body::JoyConLeft(shell_colour(c, Side::L)),
         Layout::Right => Body::JoyConRight(shell_colour(c, Side::R)),
         Layout::Sideways(side) => Body::Sideways(shell_colour(c, side)),
-        _ => Body::Pad { touch: matches!(s, Layout::Ds4 | Layout::DualSense) },
+        _ => {
+            let colour = c.color.as_deref().and_then(hex_colour);
+            let light = match s {
+                Layout::Ds4 => colour.map(Light::Bar),
+                Layout::DualSense => colour.map(Light::Strips),
+                _ => None,
+            };
+            Body::Pad { touch: matches!(s, Layout::Ds4 | Layout::DualSense), light }
+        }
     }
 }
 
@@ -137,7 +150,7 @@ pub fn is_down(i: &Input, control: &str) -> bool {
         "Share" => 8,
         "Options" => 9,
         "PS" => 10,
-        "TouchUpper" | "TouchLeft" | "TouchRight" => 11,
+        "Touchpad" => 11,
         "DpadUp" => 12,
         "DpadDown" => 13,
         "DpadLeft" => 14,
@@ -167,12 +180,96 @@ pub fn stick_offset(x: u8, y: u8) -> Vec2 {
     }
 }
 
+/// `#RRGGBB`, as the core sends a light's colour.
+fn hex_colour(s: &str) -> Option<Color32> {
+    let h = s.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii())?;
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some(Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?))
+}
+
+// ---- touchpad trail ----
+
+/// How long a swipe stays visible, in seconds.
+pub const TRAIL_SECS: f64 = 0.3;
+
+#[derive(Clone, Copy, Debug)]
+struct TrailPoint {
+    id: u8,
+    at: Vec2,
+    time: f64,
+}
+
+/// Where the fingers have been on one touchpad, newest last (normalised).
+#[derive(Clone, Default, Debug)]
+pub struct Trail {
+    points: VecDeque<TrailPoint>,
+    /// The fingers that are down now.
+    down: Vec<u8>,
+}
+
+impl Trail {
+    /// Records the fingers at `now` and forgets what has faded out.
+    pub fn step(&mut self, touches: &[Touch], now: f64) {
+        self.points.retain(|p| now - p.time < TRAIL_SECS);
+        self.down.clear();
+        for t in touches.iter().take(2) {
+            let at = vec2(t.x.clamp(0.0, 1.0), t.y.clamp(0.0, 1.0));
+            self.down.push(t.id);
+            match self.points.iter_mut().rev().find(|p| p.id == t.id) {
+                // a resting finger does not pile points up
+                Some(p) if p.at == at => p.time = now,
+                _ => self.points.push_back(TrailPoint { id: t.id, at, time: now }),
+            }
+        }
+    }
+
+    /// Whether there is still something to animate.
+    pub fn moving(&self) -> bool {
+        !self.points.is_empty()
+    }
+
+    /// 1 when fresh, 0 when gone.
+    pub fn strength(age: f64) -> f32 {
+        (1.0 - age / TRAIL_SECS).clamp(0.0, 1.0) as f32
+    }
+
+    /// The swipe lines, and a dot under each finger that is down.
+    fn paint(&self, out: &mut Vec<Shape>, pad: Rect, now: f64, colour: Color32) {
+        let radius = pad.height() * 0.07;
+        let inner = pad.shrink(radius);
+        for id in self.finger_ids() {
+            let line: Vec<(Pos2, f32)> = self.points.iter().filter(|p| p.id == id).map(|p| (touch_point(inner, p.at), Self::strength(now - p.time))).collect();
+            for w in line.windows(2) {
+                let k = w[0].1;
+                out.push(Shape::line_segment([w[0].0, w[1].0], Stroke::new(radius * (0.4 + k), colour.gamma_multiply(k))));
+            }
+            if let Some(&(head, k)) = line.last() {
+                let r = if self.down.contains(&id) { radius } else { radius * k };
+                out.push(Shape::circle_filled(head, r, colour.gamma_multiply(k)));
+            }
+        }
+    }
+
+    /// Every finger with something left to draw.
+    fn finger_ids(&self) -> Vec<u8> {
+        let mut ids: Vec<u8> = self.points.iter().map(|p| p.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+}
+
+/// A normalised touch position inside `pad`.
+pub fn touch_point(pad: Rect, at: Vec2) -> Pos2 {
+    pad.min + vec2(at.x.clamp(0.0, 1.0) * pad.width(), at.y.clamp(0.0, 1.0) * pad.height())
+}
+
 /// The drawing at `r` in its current state (before tilting).
-fn shapes(ui: &Ui, r: Rect, s: Layout, body: Body, input: Option<&Input>) -> Vec<Shape> {
+fn shapes(ui: &Ui, r: Rect, s: Layout, body: Body, input: Option<&Input>, trail: &Trail, now: f64) -> Vec<Shape> {
     let accent = accent_of(ui);
     let mut out = vec![];
     pad::body(&mut out, r, body);
-    let neutral = Input { index: 0, lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, buttons: 0, gyro: [0.0; 3], accel: [0.0; 3] };
+    let neutral = Input { index: 0, lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, buttons: 0, gyro: [0.0; 3], accel: [0.0; 3], touch: vec![] };
     let i = input.unwrap_or(&neutral);
     let nintendo = matches!(s, Layout::Switch | Layout::Left | Layout::Right | Layout::Sideways(_));
     for h in &controls(s, r) {
@@ -206,20 +303,26 @@ fn shapes(ui: &Ui, r: Rect, s: Layout, body: Body, input: Option<&Input>) -> Vec
                 let fill = trigger_fill(rect, v);
                 out.push(Shape::rect_filled(fill, rd.min(fill.height() / 2.0), accent));
             }
-            if v > 127 {
+            if v > 170 {
                 look.ink = CHROME;
             }
         }
         pad::paint_face(ui, &mut out, h, label, look.ink);
+        if let ("Touchpad", Shp::Rect(rect, _)) = (h.control, h.shape) {
+            trail.paint(&mut out, rect, now, if down { CHROME } else { accent });
+        }
     }
     out
 }
 
 // ---- tilt ----
 
-/// The most the drawing turns, and the most it skews.
+/// The most the drawing turns.
 pub const MAX_TURN: f32 = 25.0 * std::f32::consts::PI / 180.0;
-pub const MAX_SKEW: f32 = 10.0 * std::f32::consts::PI / 180.0;
+/// At full pitch: how much wider or narrower the top and bottom edges get
+/// (the sides then lean about 4 degrees), and how much shorter the drawing is.
+pub const MAX_KEYSTONE: f32 = 0.045;
+pub const MAX_SHORTEN: f32 = 0.04;
 /// Low-pass time constant, and how fast a turn (yaw) settles back, in seconds.
 const SMOOTH_SECS: f32 = 0.08;
 const YAW_SECS: f32 = 0.5;
@@ -229,14 +332,19 @@ const YAW_SECS: f32 = 0.5;
 pub struct Tilt {
     /// Clockwise on screen.
     pub turn: f32,
-    /// Positive with the far edge raised.
+    /// Positive with the far (top) edge raised, towards the player.
     pub pitch: f32,
     yaw: f32,
 }
 
 impl Tilt {
     /// Advances by `dt` seconds. Gravity (`accel`, in g, as DS4Windows reports
-    /// it: flat is y = -1) gives roll and pitch; the gyro's yaw rate (deg/s) has
+    /// it: flat is y = -1) gives roll and pitch. The raw axes are x to the
+    /// player's right, y out of the face, z towards the player; DS4Windows
+    /// negates x and y but not z (`SixAxis.populate`), so z < 0 means the far
+    /// edge is raised, and z > 0 that it is pitched away. A positive
+    /// `gyroPitch` is the far edge rising (gyro mouse moves the cursor up for
+    /// it). The gyro's yaw rate (deg/s) has
     /// no absolute reference, so it turns the drawing and then settles back.
     /// Without motion data everything returns to level.
     pub fn step(&mut self, input: Option<&Input>, dt: f32) {
@@ -265,45 +373,52 @@ impl Tilt {
     }
 }
 
-/// A 2D affine about a centre: skew (and slightly shorten) by pitch, then turn.
+/// How the flat drawing is moved: pitch as a mild perspective (the edge that
+/// recedes gets narrower: the top when pitched away, the bottom when pitched
+/// towards the player), then the turn about the centre. Straight horizontal
+/// and vertical edges stay straight.
 #[derive(Clone, Copy, Debug)]
-pub struct Affine {
-    m: [f32; 4],
+pub struct Warp {
+    sin: f32,
+    cos: f32,
+    /// Positive widens the top.
+    keystone: f32,
+    height: f32,
+    half_h: f32,
+    scale: f32,
     from: Pos2,
     to: Pos2,
 }
 
-impl Affine {
-    pub fn new(centre: Pos2, turn: f32, pitch: f32) -> Affine {
+impl Warp {
+    pub fn new(of: Rect, turn: f32, pitch: f32) -> Warp {
         let amount = (pitch / MAX_TURN).clamp(-1.0, 1.0);
-        let k = (amount * MAX_SKEW).tan();
-        let sy = 1.0 - 0.1 * amount.abs();
-        let (s, c) = turn.sin_cos();
-        // rotate * [[1, 0], [k, sy]]
-        Affine { m: [c - s * k, -s * sy, s + c * k, c * sy], from: centre, to: centre }
+        let (sin, cos) = turn.sin_cos();
+        let half_h = (of.height() / 2.0).max(1.0);
+        Warp { sin, cos, keystone: amount * MAX_KEYSTONE, height: 1.0 - MAX_SHORTEN * amount.abs(), half_h, scale: 1.0, from: of.center(), to: of.center() }
     }
 
     pub fn apply(&self, p: Pos2) -> Pos2 {
         let v = p - self.from;
-        let [a, b, c, d] = self.m;
-        self.to + vec2(a * v.x + b * v.y, c * v.x + d * v.y)
+        let x = v.x * (1.0 - self.keystone * v.y / self.half_h);
+        let y = v.y * self.height;
+        self.to + vec2(self.cos * x - self.sin * y, self.sin * x + self.cos * y) * self.scale
     }
 
     /// Shrinks the result, if needed, so that `r` stays inside `slot`.
-    pub fn fit(mut self, r: Rect, slot: Rect) -> Affine {
+    pub fn fit(mut self, r: Rect, slot: Rect) -> Warp {
         let mut half = Vec2::ZERO;
         for p in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
             half = half.max((self.apply(p) - self.to).abs());
         }
-        let s = (slot.width() / 2.0 / half.x).min(slot.height() / 2.0 / half.y).min(1.0);
-        self.m = self.m.map(|x| x * s);
+        self.scale *= (slot.width() / 2.0 / half.x).min(slot.height() / 2.0 / half.y).min(1.0);
         self.to = slot.center();
         self
     }
 }
 
-/// Tessellates the shapes and moves every vertex through the affine.
-fn paint_transformed(ui: &Ui, shapes: Vec<Shape>, t: Affine) {
+/// Tessellates the shapes and moves every vertex through the warp.
+fn paint_transformed(ui: &Ui, shapes: Vec<Shape>, t: Warp) {
     let ctx = ui.ctx();
     let clipped = shapes.into_iter().map(|shape| egui::epaint::ClippedShape { clip_rect: Rect::EVERYTHING, shape, transform_after_tessellation: egui::emath::TSTransform::IDENTITY }).collect();
     for p in ctx.tessellate(clipped, ctx.pixels_per_point()) {
@@ -331,11 +446,19 @@ pub fn live_pad(ui: &mut Ui, c: &Controller, pair: bool, input: Option<&Input>) 
         ui.ctx().request_repaint();
     }
     let layout = layout_of(c, pair);
+    let trail_id = Id::unique(("live-trail", c.index));
+    let mut trail: Trail = ui.ctx().data(|d| d.get_temp(trail_id)).unwrap_or_default();
+    let now = ui.input(|i| i.time);
+    trail.step(input.map_or(&[], |i| &i.touch), now);
+    ui.ctx().data_mut(|d| d.insert_temp(trail_id, trail.clone()));
+    if trail.moving() {
+        ui.ctx().request_repaint();
+    }
     let r = Rect::from_center_size(slot.center(), vec2(width, pad::height_for(width)));
-    let drawn = shapes(ui, r, layout, body_of(layout, c), input);
+    let drawn = shapes(ui, r, layout, body_of(layout, c), input, &trail, now);
     // the drawing's own bounds, which are narrower than `r` for one Joy-Con
     let used = drawn.iter().fold(Rect::NOTHING, |a, s| a.union(s.visual_bounding_rect()));
-    let t = Affine::new(used.center(), tilt.turn, tilt.pitch).fit(used, slot);
+    let t = Warp::new(used, tilt.turn, tilt.pitch).fit(used, slot);
     paint_transformed(ui, drawn, t);
     if input.is_none() {
         ui.vertical_centered(|ui| ui.label(caption("Waiting for input. Move a stick or press a button.")));
@@ -347,7 +470,7 @@ mod tests {
     use super::*;
 
     fn input(accel: [f32; 3], yaw_rate: f32) -> Input {
-        Input { index: 0, lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, buttons: 0, gyro: [0.0, yaw_rate, 0.0], accel }
+        Input { index: 0, lx: 128, ly: 128, rx: 128, ry: 128, l2: 0, r2: 0, buttons: 0, gyro: [0.0, yaw_rate, 0.0], accel, touch: vec![] }
     }
 
     fn close(a: Pos2, b: Pos2) -> bool {
@@ -370,32 +493,156 @@ mod tests {
         assert!((half.height() - 30.0 * 128.0 / 255.0).abs() < 1e-4);
     }
 
+    fn frame() -> Rect {
+        Rect::from_center_size(pos2(100.0, 100.0), vec2(200.0, 100.0))
+    }
+
     #[test]
-    fn affine_is_identity_when_level_and_turns_clockwise() {
-        let c = pos2(100.0, 100.0);
-        assert!(close(Affine::new(c, 0.0, 0.0).apply(pos2(130.0, 80.0)), pos2(130.0, 80.0)));
+    fn warp_is_identity_when_level_and_turns_clockwise() {
+        assert!(close(Warp::new(frame(), 0.0, 0.0).apply(pos2(130.0, 80.0)), pos2(130.0, 80.0)));
         // a point to the right goes down when turned clockwise on screen
-        let t = Affine::new(c, std::f32::consts::FRAC_PI_2, 0.0);
+        let t = Warp::new(frame(), std::f32::consts::FRAC_PI_2, 0.0);
         assert!(close(t.apply(pos2(110.0, 100.0)), pos2(100.0, 110.0)));
     }
 
     #[test]
-    fn pitch_skews_vertically_and_the_centre_stays() {
-        let c = pos2(100.0, 100.0);
-        let t = Affine::new(c, 0.0, MAX_TURN);
-        assert!(close(t.apply(c), c));
-        let right = t.apply(pos2(200.0, 100.0));
-        assert!((right.x - 200.0).abs() < 0.01 && (right.y - (100.0 + 100.0 * MAX_SKEW.tan())).abs() < 0.01);
+    fn the_edge_pitched_away_gets_narrower() {
+        let r = frame();
+        let widths = |pitch: f32| {
+            let t = Warp::new(r, 0.0, pitch);
+            assert!(close(t.apply(r.center()), r.center()));
+            (t.apply(r.right_top()).x - t.apply(r.left_top()).x, t.apply(r.right_bottom()).x - t.apply(r.left_bottom()).x)
+        };
+        // top away from the player (z > 0, negative pitch): the top recedes
+        let (top, bottom) = widths(-MAX_TURN);
+        assert!(top < r.width() && bottom > r.width(), "{top} {bottom}");
+        let (top, bottom) = widths(MAX_TURN);
+        assert!(top > r.width() && bottom < r.width(), "{top} {bottom}");
+        // no sideways lean of the horizontal edges, and only slightly shorter
+        let t = Warp::new(r, 0.0, -MAX_TURN);
+        assert_eq!(t.apply(r.left_top()).y, t.apply(r.right_top()).y);
+        assert!((t.apply(r.center_bottom()).y - t.apply(r.center_top()).y - r.height() * (1.0 - MAX_SHORTEN)).abs() < 0.01);
+    }
+
+    #[test]
+    fn pitching_the_top_away_reads_as_negative_pitch() {
+        let mut t = Tilt::default();
+        settle(&mut t, Some(&input([0.0, -0.94, 0.34], 0.0)));
+        assert!(t.pitch < -0.3, "{t:?}");
     }
 
     #[test]
     fn fit_keeps_the_tilted_drawing_in_its_slot() {
         let r = Rect::from_center_size(pos2(200.0, 200.0), vec2(320.0, 218.0));
         let slot = Rect::from_center_size(pos2(200.0, 200.0), vec2(320.0, 300.0));
-        let t = Affine::new(r.center(), MAX_TURN, MAX_TURN).fit(r, slot);
-        for p in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
-            assert!(slot.expand(0.01).contains(t.apply(p)));
+        for pitch in [MAX_TURN, -MAX_TURN] {
+            let t = Warp::new(r, MAX_TURN, pitch).fit(r, slot);
+            for p in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
+                assert!(slot.expand(0.01).contains(t.apply(p)));
+            }
         }
+    }
+
+    fn touch(id: u8, x: f32, y: f32) -> Touch {
+        Touch { id, x, y }
+    }
+
+    #[test]
+    fn a_swipe_leaves_a_trail_that_fades_out() {
+        let mut t = Trail::default();
+        for n in 0..5 {
+            t.step(&[touch(1, 0.1 * n as f32, 0.5)], 0.05 * f64::from(n));
+        }
+        assert_eq!(t.points.len(), 5);
+        // lifted: the old points go first
+        t.step(&[], 0.36);
+        assert_eq!(t.points.len(), 3);
+        assert!(t.moving());
+        t.step(&[], 0.6);
+        assert!(!t.moving());
+        assert_eq!(Trail::strength(0.0), 1.0);
+        assert!((Trail::strength(TRAIL_SECS / 2.0) - 0.5).abs() < 1e-6);
+        assert_eq!(Trail::strength(1.0), 0.0);
+    }
+
+    #[test]
+    fn a_resting_finger_stays_without_piling_up_and_two_fingers_are_kept_apart() {
+        let mut t = Trail::default();
+        for n in 0..100 {
+            t.step(&[touch(1, 0.2, 0.2), touch(2, 0.8, 0.8), touch(3, 0.5, 0.5)], f64::from(n) * 0.05);
+        }
+        assert_eq!(t.finger_ids(), vec![1, 2]);
+        assert_eq!(t.points.len(), 2);
+    }
+
+    #[test]
+    fn touch_positions_map_onto_the_pad_and_are_clamped() {
+        let pad = Rect::from_min_max(pos2(10.0, 20.0), pos2(110.0, 70.0));
+        assert_eq!(touch_point(pad, vec2(0.0, 0.0)), pad.left_top());
+        assert_eq!(touch_point(pad, vec2(1.0, 1.0)), pad.right_bottom());
+        assert_eq!(touch_point(pad, vec2(0.5, 0.5)), pad.center());
+        assert_eq!(touch_point(pad, vec2(-1.0, 3.0)), pad.left_bottom());
+        let mut t = Trail::default();
+        t.step(&[touch(1, 2.0, -1.0)], 0.0);
+        assert_eq!(t.points[0].at, vec2(1.0, 0.0));
+    }
+
+    #[test]
+    fn the_light_takes_the_controllers_colour() {
+        assert_eq!(hex_colour("#1E3CFF"), Some(Color32::from_rgb(0x1E, 0x3C, 0xFF)));
+        assert_eq!(hex_colour("1E3CFF"), None);
+        assert_eq!(hex_colour("#12"), None);
+    }
+
+    #[test]
+    fn every_control_of_every_layout_sits_inside_the_body() {
+        let r = Rect::from_min_size(Pos2::ZERO, vec2(320.0, pad::height_for(320.0)));
+        let layouts = [Layout::DualSense, Layout::Ds4, Layout::Switch, Layout::Plain, Layout::Left, Layout::Right, Layout::Sideways(Side::L), Layout::Sideways(Side::R)];
+        for s in layouts {
+            let kind = match s {
+                Layout::Left => Body::JoyConLeft(Color32::WHITE),
+                Layout::Right => Body::JoyConRight(Color32::WHITE),
+                Layout::Sideways(_) => Body::Sideways(Color32::WHITE),
+                _ => Body::Pad { touch: true, light: None },
+            };
+            let (slab, radii) = pad::body_slab(r, kind);
+            let inside = |p: Pos2, margin: f32| {
+                let slab = slab.shrink(margin);
+                let corner = |c: u8, x: f32, y: f32, sx: f32, sy: f32| {
+                    let k = (f32::from(c) - margin).max(0.0);
+                    let centre = pos2(x + sx * k, y + sy * k);
+                    (p.x - centre.x) * sx < 0.0 && (p.y - centre.y) * sy < 0.0 && p.distance(centre) > k
+                };
+                slab.contains(p)
+                    && !corner(radii.nw, slab.left(), slab.top(), 1.0, 1.0)
+                    && !corner(radii.ne, slab.right(), slab.top(), -1.0, 1.0)
+                    && !corner(radii.sw, slab.left(), slab.bottom(), 1.0, -1.0)
+                    && !corner(radii.se, slab.right(), slab.bottom(), -1.0, -1.0)
+            };
+            for h in controls(s, r) {
+                let b = h.shape.bounds();
+                let points = match h.shape {
+                    Shp::Circle(c, rad) => (0..24).map(|i| c + Vec2::angled(i as f32 * std::f32::consts::TAU / 24.0) * rad).collect::<Vec<_>>(),
+                    Shp::Rect(_, rd) => {
+                        let k = rd * 0.3;
+                        vec![b.left_top() + vec2(k, k), b.right_top() + vec2(-k, k), b.left_bottom() + vec2(k, -k), b.right_bottom() + vec2(-k, -k)]
+                    }
+                };
+                for p in points {
+                    assert!(inside(p, 3.0), "{s:?}: {} is not inside the body", h.control);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_touchpad_is_one_button_in_the_live_view() {
+        let r = Rect::from_min_size(Pos2::ZERO, vec2(320.0, pad::height_for(320.0)));
+        for s in [Layout::Ds4, Layout::DualSense] {
+            let touch: Vec<_> = controls(s, r).iter().filter(|h| h.control.starts_with("Touch")).map(|h| h.control).collect();
+            assert_eq!(touch, ["Touchpad"]);
+        }
+        assert!(is_down(&Input { buttons: 1 << 11, ..input([0.0; 3], 0.0) }, "Touchpad"));
     }
 
     #[test]

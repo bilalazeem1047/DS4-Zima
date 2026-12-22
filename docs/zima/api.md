@@ -18,7 +18,7 @@ core -> `{"t":"ok","id":1,"proto":1,"core":"5.0.102-zima.1"}` then a full `snaps
 - `controllers`: `{"t":"controllers","controllers":[Controller]}` whenever the set or any field other than live input changes (max 4/s).
 - `slots`: `{"t":"slots","slots":[Slot]}`
 - `profiles`: `{"t":"profiles","profiles":[string]}`
-- `input`: only while subscribed, 60 Hz max: `{"t":"input","index":0,"lx":0..255,"ly":..,"rx":..,"ry":..,"l2":0..255,"r2":..,"buttons":u32,"gyro":[p,y,r],"accel":[x,y,z]}`. `buttons` bit order: Cross, Circle, Square, Triangle, L1, R1, L3, R3, Share, Options, PS, Touch, DUp, DDown, DLeft, DRight, Mute, Capture, SL, SR (bit 0 upward).
+- `input`: only while subscribed, 60 Hz max: `{"t":"input","index":0,"lx":0..255,"ly":..,"rx":..,"ry":..,"l2":0..255,"r2":..,"buttons":u32,"gyro":[p,y,r],"accel":[x,y,z],"touch":[{"id":0..127,"x":0..1,"y":0..1}]}` (`touch`: v1.3, below). `buttons` bit order: Cross, Circle, Square, Triangle, L1, R1, L3, R3, Share, Options, PS, Touch, DUp, DDown, DLeft, DRight, Mute, Capture, SL, SR (bit 0 upward).
 - `log`: `{"t":"log","time":"ISO-8601","level":"info|warn|error","msg":"..."}` (also the last 500 lines on connect, as one `logbatch` `{"t":"logbatch","lines":[...]}`).
 - `link`: per controller every 2 s: `{"t":"link","index":0,"latencyMs":f,"dropsLastHour":n}`
 
@@ -185,3 +185,22 @@ the user never turned that family off.
 
 A Switch 2 GameCube pad is listed until the service stops or the family is
 turned on, even if it is unplugged first.
+
+## v1.3: touchpad contacts
+
+The `input` event gains `touch`: the fingers on a DS4 or DualSense touchpad,
+up to two, empty when none are down and for every other controller.
+`x` runs from the left edge and `y` from the top (far) edge, both 0..1; the core
+normalises by the pad's size (DS4 1920x943, DualSense 1920x1080). `id` is the
+controller's contact number: it changes with every new touch, so it tells a
+continuing swipe from a new one. The physical click is still `buttons` bit
+11 (Touch); the pad has one switch, and left/right/upper zones exist only in
+profile mappings.
+
+`Controller.color` (`"#RRGGBB"`, DS4 and DualSense only) is the colour the
+light is showing now, including profile, battery and charging effects. A change
+is sent in a `controllers` event.
+
+Motion axes, for drawing: DS4Windows `accel` is x, y negated and z as reported,
+so flat on a table is `[0,-1,0]`, `z` > 0 means the top edge is pitched away
+from the player and `z` < 0 that it is raised.

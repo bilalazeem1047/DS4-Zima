@@ -140,7 +140,7 @@ impl MockCore {
         if family == "DualSense" && enabled && self.blocked.iter().any(|b| b.family == family) {
             self.blocked.retain(|b| b.family != family);
             let mut ds = controller(6, "DualSense", Kind::DualSense, Conn::BT, 82, false, Some(6), OutputType::X360);
-            ds.color = Some("#FFFFFF".into());
+            ds.color = Some("#B026FF".into());
             self.controllers.push(ds);
             if let Some(s) = self.slots.iter_mut().find(|s| s.slot == 6) {
                 s.ty = OutputType::X360;
@@ -569,7 +569,20 @@ pub fn fake_input(index: u32, t: f32) -> Input {
     let stick = |a: f32| (127.5 + 100.0 * a) as u8;
     let step = ((t * 1.5) as usize + index as usize) % 20;
     let trig = |a: f32| (a.sin().abs().powi(3) * 255.0) as u8;
+    // a swipe across the touchpad for 0.9 s of every 1.6, with a second
+    // finger every other time
+    let (cycle, phase) = (((t + ph) / 1.6) as u32, (t + ph) % 1.6);
+    let mut touch = vec![];
+    if phase < 0.9 {
+        let p = phase / 0.9;
+        let id = (cycle % 60 * 2) as u8;
+        touch.push(Touch { id, x: 0.1 + 0.8 * p, y: 0.7 - 0.4 * (p * std::f32::consts::PI).sin() });
+        if cycle % 2 == 1 {
+            touch.push(Touch { id: id + 1, x: 0.9 - 0.6 * p, y: 0.8 - 0.1 * p });
+        }
+    }
     Input {
+        touch,
         index,
         lx: stick((t * 1.3 + ph).cos()),
         ly: stick((t * 1.3 + ph).sin()),
@@ -783,6 +796,8 @@ mod tests {
 
     #[test]
     fn fake_input_in_range_and_moves() {
+        assert!((0..40).any(|n| fake_input(0, n as f32 * 0.1).touch.len() == 2), "the mock swipes");
+        assert!((0..40).flat_map(|n| fake_input(0, n as f32 * 0.1).touch).all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)));
         let a = fake_input(0, 0.0);
         let b = fake_input(0, 1.0);
         assert_ne!((a.lx, a.ly), (b.lx, b.ly));

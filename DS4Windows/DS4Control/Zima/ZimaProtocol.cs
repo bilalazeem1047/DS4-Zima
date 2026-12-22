@@ -126,7 +126,7 @@ namespace DS4WinWPF.DS4Control.Zima
             return bits;
         }
 
-        internal static JsonObject BuildInput(int index, DS4State s)
+        internal static JsonObject BuildInput(int index, DS4State s, InputDeviceType device)
         {
             double pitch = 0, yaw = 0, roll = 0, ax = 0, ay = 0, az = 0;
             SixAxis motion = s.Motion;
@@ -154,8 +154,46 @@ namespace DS4WinWPF.DS4Control.Zima
                 ["buttons"] = (long)PackButtons(s),
                 ["gyro"] = new JsonArray { pitch, yaw, roll },
                 ["accel"] = new JsonArray { ax, ay, az },
+                ["touch"] = BuildTouches(s, device),
             };
         }
+
+        /// <summary>
+        /// The fingers on a DS4 or DualSense touchpad as 0..1 from the left
+        /// and top edges (empty for every other device). DS4 reports
+        /// 1920x943, DualSense 1920x1080.
+        /// </summary>
+        internal static JsonArray BuildTouches(DS4State s, InputDeviceType device)
+        {
+            JsonArray result = new();
+            int height = device switch
+            {
+                InputDeviceType.DS4 => DS4Touchpad.RESOLUTION_Y_MAX,
+                InputDeviceType.DualSense => DualSenseTouchHeight - 1,
+                _ => 0,
+            };
+            if (height == 0) return result;
+
+            void Add(DS4State.TrackPadTouch t)
+            {
+                if (!t.IsActive) return;
+                result.Add(new JsonObject
+                {
+                    ["id"] = (int)t.Id,
+                    ["x"] = Unit(t.X, DS4Touchpad.RESOLUTION_X_MAX - 1),
+                    ["y"] = Unit(t.Y, height),
+                });
+            }
+
+            Add(s.TrackPadTouch0);
+            Add(s.TrackPadTouch1);
+            return result;
+        }
+
+        private const int DualSenseTouchHeight = 1080;
+
+        private static double Unit(int value, int max) =>
+            Math.Round(Math.Clamp(value / (double)max, 0.0, 1.0), 4);
 
         internal static string ColorHex(byte r, byte g, byte b) =>
             string.Create(CultureInfo.InvariantCulture, $"#{r:X2}{g:X2}{b:X2}");
