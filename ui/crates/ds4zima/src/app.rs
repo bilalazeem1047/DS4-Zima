@@ -1,7 +1,8 @@
 //! The window: sidebar, page host, modals, and the glue to the core.
 use crate::core::{ConnState, Core, CoreEvent};
 use crate::model::Model;
-use crate::protocol::{Event, Req};
+use crate::joycon::{JoyUi, LinkPlan, Undo};
+use crate::protocol::{Controller, Event, GestureKind, Hold, Req};
 use eframe::egui::{self, vec2, Color32, Frame, Margin, RichText, Ui};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -45,7 +46,20 @@ pub enum Pending {
     EditorGet(String),
     /// `profile.put` from the editor; the document is what was sent.
     EditorPut(String, crate::profile_xml::ProfileDoc),
+    /// A Joy-Con change made on screen at once; the controllers as they were, to restore on an error.
+    Joycon { backup: Vec<Controller>, index: u32 },
 }
+
+/// A passing message, with an optional Undo.
+pub struct Toast {
+    pub text: String,
+    pub is_error: bool,
+    pub until: f64,
+    pub undo: Option<Undo>,
+}
+
+/// How long a toast with Undo stays.
+const UNDO_SECS: f64 = 8.0;
 
 /// Messages from file dialogs (they run on their own threads).
 pub enum UiMsg {
@@ -77,7 +91,8 @@ pub struct App {
     ui_rx: Receiver<UiMsg>,
     pub modal: Option<Modal>,
     pub modal_focused: bool,
-    toast: Option<(String, bool, f64)>,
+    pub(crate) toast: Option<Toast>,
+    pub joy: JoyUi,
     pub log_filter: String,
     pub log_cache: (u64, String, Vec<usize>),
     status_h: f32,
@@ -113,6 +128,7 @@ impl App {
             Some("settings") => Page::Settings,
             _ => Page::Controllers,
         };
+        let joy = JoyUi::new(&data_dir);
         App {
             core,
             model: Model::default(),
@@ -130,6 +146,7 @@ impl App {
             modal: None,
             modal_focused: false,
             toast: None,
+            joy,
             log_filter: String::new(),
             log_cache: (u64::MAX, String::new(), vec![]),
             status_h: 88.0,
@@ -137,7 +154,93 @@ impl App {
     }
 
     pub fn say(&mut self, ctx: &egui::Context, text: impl Into<String>, is_error: bool) {
-        self.toast = Some((text.into(), is_error, ctx.input(|i| i.time) + 4.0));
+        self.toast = Some(Toast { text: text.into(), is_error, until: ctx.input(|i| i.time) + 4.0, undo: None });
+    }
+
+    /// A toast with an Undo button that stays for a few seconds.
+    pub fn say_undo(&mut self, ctx: &egui::Context, text: impl Into<String>, undo: Undo) {
+        self.toast = Some(Toast { text: text.into(), is_error: false, until: ctx.input(|i| i.time) + UNDO_SECS, undo: Some(undo) });
+    }
+
+    /// Link two Joy-Cons: shows the result at once, then asks the core.
+    pub fn joycon_link(&mut self, ctx: &egui::Context, index: u32, partner: u32, toast: bool) {
+        let backup = self.model.controllers.clone();
+        if let Err(m) = crate::model::link_joycons(&mut self.model.controllers, index, partner) {
+            self.say(ctx, m, true);
+            return;
+        }
+        self.joy.picker = None;
+        ctx.request_repaint();
+        let id = self.send(Req::JoyconLink { index, partner: Some(partner) });
+        self.pending.insert(id, Pending::Joycon { backup, index });
+        if toast {
+            self.say_undo(ctx, "Joy-Cons linked.", Undo::Unlink { index });
+        } else {
+            self.say(ctx, "Joy-Cons linked again", false);
+        }
+    }
+
+    /// Split a pair: shows the result at once, then asks the core.
+    pub fn joycon_unlink(&mut self, ctx: &egui::Context, index: u32, toast: bool) {
+        let backup = self.model.controllers.clone();
+        let (owner, freed) = match crate::model::unlink_joycons(&mut self.model.controllers, index) {
+            Ok(x) => x,
+            Err(m) => {
+                self.say(ctx, m, true);
+                return;
+            }
+        };
+        ctx.request_repaint();
+        let id = self.send(Req::JoyconUnlink { index });
+        self.pending.insert(id, Pending::Joycon { backup, index });
+        if toast {
+            self.say_undo(ctx, "Joy-Cons unlinked.", Undo::Link { index: owner, partner: freed });
+        } else {
+            self.say(ctx, "Joy-Cons unlinked again", false);
+        }
+    }
+
+    /// The Link button: link at once with the one candidate, or open the picker.
+    pub fn joycon_start_link(&mut self, ctx: &egui::Context, index: u32, anchor: egui::Pos2) {
+        self.joy.last_anchor = anchor;
+        match crate::joycon::plan_link(&self.model, index) {
+            LinkPlan::Direct { index, partner } => self.joycon_link(ctx, index, partner, true),
+            LinkPlan::Pick(candidates) => self.joy.picker = Some(crate::joycon::Picker { index, candidates, anchor, fresh: true }),
+            LinkPlan::Nothing => self.say(ctx, "There is no other Joy-Con to link to.", true),
+        }
+    }
+
+    pub fn joycon_set_hold(&mut self, index: u32, hold: Hold) {
+        if let Some(j) = self.model.controllers.iter_mut().find(|c| c.index == index).and_then(|c| c.joy_con.as_mut()) {
+            j.hold = hold;
+        }
+        self.send(Req::JoyconSetHold { index, hold });
+    }
+
+    fn run_undo(&mut self, ctx: &egui::Context, undo: Undo) {
+        match undo {
+            Undo::Link { index, partner } => self.joycon_link(ctx, index, partner, false),
+            Undo::Unlink { index } => self.joycon_unlink(ctx, index, false),
+        }
+    }
+
+    /// Starts the join/split animation for pairs that changed since the last frame.
+    fn sync_pairs(&mut self, ctx: &egui::Context) {
+        if !self.model.have_snapshot {
+            return;
+        }
+        let new = self.joy.track_pairs(&self.model);
+        if self.page != Page::Controllers {
+            // nothing to animate (or to pick) on a page that shows no cards
+            self.joy.fx.clear();
+            self.joy.picker = None;
+            return;
+        }
+        for f in new {
+            self.joy.fx.retain(|g| ![g.a, g.b].iter().any(|i| *i == f.a || *i == f.b));
+            ctx.animate_value_with_time(f.id(), 0.0, 0.0);
+            self.joy.fx.push(f);
+        }
     }
 
     pub fn set_accent(&mut self, ctx: &egui::Context, pick: Option<Color32>) {
@@ -183,16 +286,34 @@ impl App {
                             None => self.editor_failed(&name, "The core sent no profile data", false),
                         },
                         Some(Pending::EditorPut(name, doc)) => self.editor_saved(ctx, &name, doc),
-                        None => {}
+                        Some(Pending::Joycon { .. }) | None => {}
                     }
                 }
-                CoreEvent::Msg(Event::Err { id, msg, .. }) => {
+                CoreEvent::Msg(Event::Err { id, code, msg, candidates }) => {
                     match self.pending.remove(&id) {
+                        // put back what was shown too early; an ambiguous answer opens the picker instead of a toast
+                        Some(Pending::Joycon { backup, index }) => {
+                            self.model.controllers = backup;
+                            self.toast = None;
+                            if code == "ambiguous" && candidates.len() > 1 {
+                                let anchor = self.joy.last_anchor;
+                                self.joy.picker = Some(crate::joycon::Picker { index, candidates, anchor, fresh: true });
+                                continue;
+                            }
+                        }
                         Some(Pending::EditorGet(name)) => self.editor_failed(&name, &msg, false),
                         Some(Pending::EditorPut(name, _)) => self.editor_failed(&name, &msg, true),
                         _ => {}
                     }
                     self.say(ctx, msg, true);
+                }
+                CoreEvent::Msg(Event::JoyconGesture { kind, indices }) => {
+                    if let [a, b, ..] = indices[..] {
+                        match kind {
+                            GestureKind::Linked => self.say_undo(ctx, "Joy-Cons linked.", Undo::Unlink { index: a }),
+                            GestureKind::Unlinked => self.say_undo(ctx, "Joy-Cons unlinked.", Undo::Link { index: a, partner: b }),
+                        }
+                    }
                 }
                 CoreEvent::Msg(ev) => self.model.apply(&ev),
             }
@@ -368,13 +489,20 @@ impl App {
 
     fn toast_layer(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
-        if let Some((text, err, until)) = &self.toast {
-            if now >= *until {
-                self.toast = None;
-            } else {
-                toast(ctx, "app", text, *err);
-                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        let Some(t) = &self.toast else { return };
+        if now >= t.until {
+            self.toast = None;
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        if t.undo.is_some() {
+            if toast_action(ctx, "app", &t.text, "Undo") {
+                if let Some(undo) = self.toast.take().and_then(|t| t.undo) {
+                    self.run_undo(ctx, undo);
+                }
             }
+        } else {
+            toast(ctx, "app", &t.text, t.is_error);
         }
     }
 }
@@ -387,6 +515,7 @@ impl App {
         self.keeper.track(&ctx);
         let now = ctx.input(|i| i.time);
         self.keeper.flush(&self.data_dir, Some(now));
+        self.sync_pairs(&ctx);
         self.sync_editor();
         self.sync_subscriptions();
         ui.painter().rect_filled(ui.max_rect(), 0.0, CHROME);
@@ -494,5 +623,238 @@ mod tests {
         app.expanded.clear();
         frame(&ctx, &mut app, t + 0.4);
         assert!(app.subscribed.is_empty());
+    }
+
+    // ---- Joy-Con link / unlink ----
+
+    /// A window driven frame by frame, with the text it drew, so tests can click it.
+    struct Win {
+        ctx: egui::Context,
+        app: App,
+        t: f64,
+        size: egui::Vec2,
+        texts: Vec<(String, egui::Pos2)>,
+    }
+
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+
+    impl Win {
+        fn new(dir: &str) -> Win {
+            let d = std::env::temp_dir().join(dir);
+            let _ = std::fs::remove_dir_all(&d);
+            let (ctx, app) = app(dir);
+            let mut w = Win { ctx, app, t: 0.0, size: vec2(1180.0, 1800.0), texts: vec![] };
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(5));
+                w.frame(vec![]);
+                if w.app.model.have_snapshot {
+                    break;
+                }
+            }
+            w.settle();
+            w
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.t += 0.05;
+            let input = egui::RawInput {
+                time: Some(self.t),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                events,
+                ..Default::default()
+            };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
+            out.textures_delta.clear();
+            self.texts.clear();
+            for s in &out.shapes {
+                texts(&s.shape, &mut self.texts);
+            }
+        }
+
+        /// Lets the mock answer and the animations finish.
+        fn settle(&mut self) {
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(8));
+                self.frame(vec![]);
+            }
+        }
+
+        fn count(&self, text: &str) -> usize {
+            self.texts.iter().filter(|(t, _)| t == text).count()
+        }
+
+        /// Nothing drawn runs past the right edge of the window.
+        fn fits(&self) {
+            for (t, p) in &self.texts {
+                assert!(p.x < self.size.x, "{t:?} is off screen at {p:?}");
+            }
+        }
+
+        fn find(&self, text: &str) -> egui::Pos2 {
+            self.texts.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("no {text:?} on screen")).1
+        }
+
+        fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
+        }
+
+        fn click_at(&mut self, p: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(p)]);
+            self.frame(vec![Win::button(p, true)]);
+            self.frame(vec![Win::button(p, false)]);
+            self.frame(vec![]);
+        }
+
+        fn click(&mut self, text: &str) {
+            let p = self.find(text);
+            self.click_at(p);
+        }
+
+        fn linked(&self, i: u32) -> Option<u32> {
+            self.app.model.controller(i).and_then(|c| c.joy_con.as_ref()).and_then(|j| j.partner)
+        }
+    }
+
+    #[test]
+    fn unlink_click_splits_at_once_and_undo_relinks() {
+        let mut w = Win::new("ds4zima-joy-1");
+        assert_eq!(w.count("Joy-Con pair"), 1);
+        w.click("Unlink");
+        assert_eq!(w.linked(1), None);
+        assert!(!w.app.joy.fx.is_empty(), "the split is animating");
+        w.settle();
+        assert!(w.app.joy.fx.is_empty());
+        assert_eq!(w.count("Joy-Con pair"), 0);
+        assert_eq!(w.count("Joy-Cons unlinked."), 1);
+        w.click("Undo");
+        w.settle();
+        assert_eq!((w.linked(1), w.linked(2)), (Some(2), Some(1)));
+        assert!(w.app.model.controller(1).unwrap().joy_con.as_ref().unwrap().owner);
+        assert_eq!(w.count("Joy-Con pair"), 1);
+    }
+
+    #[test]
+    fn link_with_one_candidate_is_one_click() {
+        let mut w = Win::new("ds4zima-joy-2");
+        w.click("Link");
+        assert!(w.app.joy.picker.is_none());
+        assert_eq!(w.linked(4), Some(5));
+        w.settle();
+        assert_eq!(w.count("Joy-Con pair"), 2);
+        w.click("Undo");
+        w.settle();
+        assert_eq!(w.linked(4), None);
+    }
+
+    #[test]
+    fn link_with_several_candidates_opens_the_picker() {
+        let mut w = Win::new("ds4zima-joy-3");
+        w.click("Unlink"); // now two left and two right Joy-Cons are free
+        w.settle();
+        w.click("Link"); // the first left one (index 1)
+        let p = w.app.joy.picker.clone().expect("picker");
+        assert_eq!(p.candidates, vec![2, 5]);
+        assert_eq!(w.linked(1), None);
+        w.frame(vec![]);
+        let row = w.find("Joy-Con (R) (R)");
+        w.frame(vec![egui::Event::PointerMoved(row)]);
+        w.frame(vec![]);
+        assert!(!w.app.joy.identify.allow(2, w.t, 1.0), "hovering identified it");
+        w.click_at(row);
+        assert!(w.app.joy.picker.is_none());
+        assert_eq!(w.linked(1), Some(2));
+    }
+
+    #[test]
+    fn dragging_one_card_onto_the_other_links_them() {
+        let mut w = Win::new("ds4zima-joy-4");
+        let grip = |w: &Win, i: u32| w.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("joy-grip", i)))).expect("card");
+        let (from, to) = (grip(&w, 4).center_bottom() - vec2(0.0, 6.0), grip(&w, 5).center());
+        w.frame(vec![egui::Event::PointerMoved(from)]);
+        w.frame(vec![Win::button(from, true)]);
+        w.frame(vec![egui::Event::PointerMoved(from + vec2(0.0, 30.0))]);
+        w.frame(vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(egui::DragAndDrop::payload::<u32>(&w.ctx).map(|i| *i), Some(4));
+        w.frame(vec![Win::button(to, false)]);
+        w.frame(vec![]);
+        assert_eq!(w.linked(5), Some(4), "the card dropped on owns the pair");
+        assert!(w.app.model.controller(5).unwrap().joy_con.as_ref().unwrap().owner);
+    }
+
+    #[test]
+    fn gestures_and_core_errors_become_toasts() {
+        let mut w = Win::new("ds4zima-joy-5");
+        let (cmd_tx, cmd_rx) = channel();
+        let (ev_tx, ev_rx) = channel();
+        w.app.core = Core::from_parts(cmd_tx, ev_rx);
+        ev_tx.send(CoreEvent::Msg(Event::JoyconGesture { kind: GestureKind::Unlinked, indices: vec![1, 2] })).unwrap();
+        w.frame(vec![]);
+        assert_eq!(w.app.toast.as_ref().unwrap().undo, Some(Undo::Link { index: 1, partner: 2 }));
+        // a refused link is put back and explained in a toast
+        w.app.joycon_link(&w.ctx.clone(), 4, 5, true);
+        let Ok(crate::core::Cmd::Send(id, _)) = cmd_rx.try_recv() else { panic!("nothing sent") };
+        assert_eq!(w.linked(4), Some(5));
+        ev_tx.send(CoreEvent::Msg(Event::Err { id, code: "invalid".into(), msg: "No luck.".into(), candidates: vec![] })).unwrap();
+        w.frame(vec![]);
+        assert_eq!(w.linked(4), None);
+        let t = w.app.toast.as_ref().unwrap();
+        assert!(t.is_error && t.undo.is_none() && t.text == "No luck.");
+        assert!(w.app.modal.is_none());
+    }
+
+    #[test]
+    fn hold_toggle_and_the_sideways_diagram() {
+        let mut w = Win::new("ds4zima-joy-6");
+        w.fits();
+        assert_eq!(w.count("Buttons"), 1); // the right one starts sideways
+        w.click("Sideways"); // the left one
+        w.settle();
+        assert_eq!(w.app.model.controller(4).unwrap().joy_con.as_ref().unwrap().hold, Hold::Horizontal);
+        assert_eq!(w.count("Buttons"), 2);
+    }
+
+    #[test]
+    fn controllers_page_draws_in_each_joycon_state() {
+        let mut w = Win::new("ds4zima-joy-7");
+        assert_eq!(w.count("Got it"), 0); // a pair exists
+        w.click("Unlink");
+        w.settle();
+        w.click("Got it");
+        assert_eq!(w.count("Got it"), 0);
+        assert!(crate::joycon::JoyUi::new(&w.app.data_dir).hint_dismissed);
+        // narrow window, live input open, mid-animation
+        w.size = vec2(720.0, 1800.0);
+        w.settle();
+        w.fits();
+        w.app.expanded.extend([0, 1, 4]);
+        w.settle();
+        w.click("Link");
+        w.settle();
+        // only left Joy-Cons left: no Link button, a plain instruction instead
+        w.app.model.controllers.retain(|c| c.joy_con.as_ref().is_none_or(|j| j.side == crate::protocol::Side::L && !j.linked));
+        crate::model::refresh_can_link(&mut w.app.model.controllers);
+        w.app.expanded.clear();
+        w.settle();
+        w.fits();
+        assert_eq!(w.count("Link"), 0);
+        assert!(w.count("Turn on a right Joy-Con to link") > 0);
+    }
+
+    #[test]
+    fn pairing_setting_is_sent() {
+        let mut w = Win::new("ds4zima-joy-8");
+        w.app.page = Page::Settings;
+        w.settle();
+        w.click("Only when I link them");
+        w.settle();
+        assert_eq!(w.app.model.settings["joyConPairing"], serde_json::json!("manual"));
+        assert_eq!(w.count("Joy con pairing"), 0);
     }
 }

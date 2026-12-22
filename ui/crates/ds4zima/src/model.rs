@@ -38,6 +38,19 @@ impl CardGroup {
     pub fn is_pair(&self) -> bool {
         self.other.is_some() || self.main.kind == Kind::JoyConPair
     }
+
+    /// The half that owns the profile and the virtual pad (the card shows its data).
+    pub fn owner(&self) -> &Controller {
+        match &self.other {
+            Some(o) if o.joy_con.as_ref().is_some_and(|j| j.owner) => o,
+            _ => &self.main,
+        }
+    }
+
+    /// A Joy-Con that is not joined to another.
+    pub fn is_standalone_joycon(&self) -> bool {
+        self.other.is_none() && self.main.joy_con.as_ref().is_some_and(|j| !j.linked)
+    }
 }
 
 impl Default for Model {
@@ -101,7 +114,8 @@ impl Model {
             Event::Link { index, latency_ms, drops_last_hour } => {
                 self.links.insert(*index, Link { latency_ms: *latency_ms, drops_last_hour: *drops_last_hour });
             }
-            Event::Ok { .. } | Event::Err { .. } | Event::Busy | Event::Unknown => {}
+            // a gesture only announces; the `controllers` event carries the change
+            Event::Ok { .. } | Event::Err { .. } | Event::JoyconGesture { .. } | Event::Busy | Event::Unknown => {}
         }
     }
 
@@ -127,7 +141,12 @@ impl Model {
             if used.contains(&c.index) {
                 continue;
             }
-            let mate = c.paired_with.and_then(|p| self.controllers.iter().find(|o| o.index == p && o.index != c.index));
+            let mate_index = match &c.joy_con {
+                Some(j) if j.linked => j.partner,
+                Some(_) => None,
+                None => c.paired_with,
+            };
+            let mate = mate_index.and_then(|p| self.controllers.iter().find(|o| o.index == p && o.index != c.index));
             let joinable = |k: Kind| matches!(k, Kind::JoyConL | Kind::JoyConR | Kind::JoyConPair);
             match mate {
                 Some(m) if joinable(c.kind) && joinable(m.kind) && !used.contains(&m.index) => {
@@ -146,10 +165,101 @@ impl Model {
         out
     }
 
+    pub fn controller(&self, index: u32) -> Option<&Controller> {
+        self.controllers.iter().find(|c| c.index == index)
+    }
+
+    /// Standalone Joy-Cons of the opposite side of `index` (the ones it could link to).
+    pub fn link_candidates(&self, index: u32) -> Vec<&Controller> {
+        let Some(side) = self.controller(index).and_then(|c| c.joy_con.as_ref()).map(|j| j.side) else {
+            return vec![];
+        };
+        self.controllers
+            .iter()
+            .filter(|c| c.index != index && c.joy_con.as_ref().is_some_and(|j| !j.linked && j.side == side.other()))
+            .collect()
+    }
+
+    /// How many standalone Joy-Cons there are, and whether any pair is joined.
+    pub fn joycon_counts(&self) -> (usize, usize) {
+        let standalone = self.controllers.iter().filter(|c| c.joy_con.as_ref().is_some_and(|j| !j.linked)).count();
+        let linked = self.controllers.iter().filter(|c| c.joy_con.as_ref().is_some_and(|j| j.linked)).count() / 2;
+        (standalone, linked)
+    }
+
     /// Which controller a slot is fed by, by name.
     pub fn slot_source(&self, s: &Slot) -> Option<&str> {
         let i = s.input_index?;
         self.controllers.iter().find(|c| c.index == i).map(|c| c.name.as_str())
+    }
+}
+
+/// Joins two standalone Joy-Cons of opposite sides in `cs`; `index` becomes the
+/// owner and keeps its profile and pad. Used for the instant on-screen change
+/// (the core's own `controllers` event replaces it) and by the mock core.
+pub fn link_joycons(cs: &mut [Controller], index: u32, partner: u32) -> Result<(), String> {
+    let side_of = |i: u32| cs.iter().find(|c| c.index == i).and_then(|c| c.joy_con.as_ref());
+    let (a, b) = (side_of(index), side_of(partner));
+    let (Some(a), Some(b)) = (a, b) else { return Err("That is not a Joy-Con.".into()) };
+    if a.linked || b.linked {
+        return Err("One of those Joy-Cons is already linked.".into());
+    }
+    if a.side == b.side {
+        return Err("A pair needs one left and one right Joy-Con.".into());
+    }
+    for c in cs.iter_mut() {
+        let own = c.index == index;
+        if !own && c.index != partner {
+            continue;
+        }
+        let other = if own { partner } else { index };
+        c.paired_with = Some(other);
+        if let Some(j) = c.joy_con.as_mut() {
+            j.linked = true;
+            j.partner = Some(other);
+            j.owner = own;
+        }
+        if !own {
+            c.output_slot = None;
+            c.output_type = OutputType::None;
+        }
+    }
+    refresh_can_link(cs);
+    Ok(())
+}
+
+/// Splits the pair that `index` belongs to into two standalone Joy-Cons.
+/// Returns the two indices (owner first).
+pub fn unlink_joycons(cs: &mut [Controller], index: u32) -> Result<(u32, u32), String> {
+    let partner = cs.iter().find(|c| c.index == index).and_then(|c| c.joy_con.as_ref()).filter(|j| j.linked).and_then(|j| j.partner);
+    let Some(partner) = partner else { return Err("That Joy-Con is not linked.".into()) };
+    let owner_is_index = cs.iter().find(|c| c.index == index).and_then(|c| c.joy_con.as_ref()).is_some_and(|j| j.owner);
+    let (owner, freed) = if owner_is_index { (index, partner) } else { (partner, index) };
+    let owner_type = cs.iter().find(|c| c.index == owner).map(|c| c.output_type).unwrap_or(OutputType::X360);
+    for c in cs.iter_mut().filter(|c| c.index == owner || c.index == freed) {
+        c.paired_with = None;
+        if let Some(j) = c.joy_con.as_mut() {
+            j.linked = false;
+            j.partner = None;
+            j.owner = false;
+        }
+        if c.index == freed {
+            c.profile = "Default".into();
+            c.output_type = owner_type;
+            c.output_slot = None;
+        }
+    }
+    refresh_can_link(cs);
+    Ok((owner, freed))
+}
+
+/// Recomputes `canLink` the way the core defines it.
+pub fn refresh_can_link(cs: &mut [Controller]) {
+    let free: Vec<(u32, Side)> = cs.iter().filter_map(|c| c.joy_con.as_ref().filter(|j| !j.linked).map(|j| (c.index, j.side))).collect();
+    for c in cs.iter_mut() {
+        if let Some(j) = c.joy_con.as_mut() {
+            j.can_link = !j.linked && free.iter().any(|(_, s)| *s == j.side.other());
+        }
     }
 }
 
@@ -191,7 +301,7 @@ mod tests {
     fn snapshot_fills_model() {
         let m = loaded();
         assert!(m.have_snapshot && m.running);
-        assert_eq!(m.controllers.len(), 4);
+        assert_eq!(m.controllers.len(), 6);
         assert_eq!(m.slots.len(), 8);
     }
 
@@ -199,7 +309,7 @@ mod tests {
     fn joy_con_halves_become_one_card() {
         let m = loaded();
         let cards = m.cards();
-        assert_eq!(cards.len(), 3);
+        assert_eq!(cards.len(), 5);
         let pair = cards.iter().find(|c| c.is_pair()).unwrap();
         assert_eq!(pair.main.kind, Kind::JoyConL);
         assert_eq!(pair.other.as_ref().unwrap().kind, Kind::JoyConR);
@@ -211,7 +321,7 @@ mod tests {
         m.controllers.retain(|c| c.index != 2);
         m.controllers[1].kind = Kind::JoyConPair;
         let cards = m.cards();
-        assert_eq!(cards.len(), 3);
+        assert_eq!(cards.len(), 5);
         assert!(cards.iter().any(|c| c.main.kind == Kind::JoyConPair && c.is_pair()));
     }
 
