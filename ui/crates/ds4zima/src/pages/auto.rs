@@ -264,8 +264,7 @@ impl App {
                 }
             });
         });
-        // a click on an open drop-down is not a click beside the card
-        if cancel || (dismissed && !egui::Popup::is_any_open(ctx)) {
+        if cancel || dismissed {
             return;
         }
         if save {

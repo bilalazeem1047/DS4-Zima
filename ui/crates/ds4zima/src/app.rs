@@ -175,9 +175,21 @@ impl App {
         }
     }
 
+    /// Remembers the tray icon choice and shows it at once.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    pub(crate) fn set_tray_icon(&mut self, ctx: &egui::Context, colour: bool) {
+        self.shell.set_colour_tray_icon(&self.data_dir, colour);
+        #[cfg(windows)]
+        if let Some(tray) = &self.tray {
+            if let Err(e) = crate::tray::set_icon(tray, colour) {
+                self.say(ctx, format!("Could not change the tray icon: {e}"), true);
+            }
+        }
+    }
+
     #[cfg(windows)]
     pub fn attach_tray(&mut self, ctx: &egui::Context) {
-        match crate::tray::create(ctx, self.shell.signals.clone()) {
+        match crate::tray::create(ctx, self.shell.signals.clone(), self.shell.colour_tray_icon) {
             Ok(tray) => {
                 self.tray = Some(tray);
                 self.shell.has_tray = true;
@@ -915,6 +927,79 @@ mod tests {
         w.click_at(w.ctx.read_response(egui::Id::unique(("lightbar", 0u32, 0usize))).unwrap().rect.center());
         w.settle();
         assert_eq!(crate::pages::editor::widgets::hex(w.app.light.as_ref().unwrap().hsv.rgb()), white);
+    }
+
+    /// Clicks inside the picker stay in it, also after it was once closed by
+    /// clicking beside it.
+    #[test]
+    fn only_a_click_beside_the_picker_closes_it() {
+        let mut w = Win::new("ds4zima-light-outside");
+        w.size = vec2(1180.0, 760.0);
+        w.app.live = true;
+        w.settle();
+        let bar = w.ctx.read_response(egui::Id::unique(("lightbar", 0u32, 0usize))).expect("light bar").rect.center();
+        let beside = egui::pos2(40.0, 700.0);
+        for round in 0..3 {
+            w.click_at(bar);
+            w.settle();
+            assert!(w.app.light.is_some(), "round {round}: opened and stayed open");
+            let at = |w: &Win, id: &str| w.ctx.read_response(egui::Id::unique(id)).expect("in the picker").rect;
+            let wheel = at(&w, "light-wheel").center();
+            let hue = at(&w, "light-hue");
+            // on top: nothing is over the card's own widgets
+            for p in [wheel, hue.center()] {
+                let top = w.ctx.layer_id_at(p).expect("a layer");
+                assert_eq!(top.id, egui::Id::unique(("lightbar", "card")), "round {round}");
+            }
+            w.click_at(wheel + vec2(60.0, 0.0));
+            // drag the hue from one third to the right end
+            let from = egui::pos2(hue.left() + hue.width() / 3.0, hue.center().y);
+            let to = egui::pos2(hue.right() + 40.0, hue.center().y);
+            w.frame(vec![egui::Event::PointerMoved(from)]);
+            w.frame(vec![Win::button(from, true)]);
+            w.frame(vec![egui::Event::PointerMoved(to)]);
+            w.frame(vec![Win::button(to, false)]);
+            assert_eq!(w.app.light.as_ref().expect("still open").hsv.h, 1.0);
+            w.click("Lightbar colour");
+            w.click("Brightness");
+            w.settle();
+            assert!(w.app.light.is_some(), "round {round}: inside clicks keep it");
+            if round < 2 {
+                w.click_at(beside);
+            } else {
+                w.frame(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+            }
+            w.settle();
+            assert!(w.app.light.is_none(), "round {round}: closed");
+        }
+    }
+
+    /// The same for the other cards over a backdrop.
+    #[test]
+    fn a_dialog_stays_on_top_after_closing_it_from_outside() {
+        let mut w = Win::new("ds4zima-modal-outside");
+        w.size = vec2(1180.0, 760.0);
+        w.app.page = Page::Auto;
+        w.settle();
+        for round in 0..2 {
+            w.click("Add program");
+            w.settle();
+            assert!(w.app.auto.edit.is_some(), "round {round}");
+            // open a drop-down, then click beside: only the drop-down closes
+            w.click("Keep current");
+            w.settle();
+            w.click_at(egui::pos2(20.0, 740.0));
+            w.settle();
+            assert!(w.app.auto.edit.is_some(), "round {round}: the card stays");
+            w.click("Cancel");
+            w.settle();
+            assert!(w.app.auto.edit.is_none(), "round {round}: its button works");
+            w.click("Add program");
+            w.settle();
+            w.click_at(egui::pos2(20.0, 740.0));
+            w.settle();
+            assert!(w.app.auto.edit.is_none(), "round {round}: closed from outside");
+        }
     }
 
     #[test]

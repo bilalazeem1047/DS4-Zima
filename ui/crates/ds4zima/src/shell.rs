@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 const SETTING: &str = "close_to_tray";
+const ICON_SETTING: &str = "tray_icon";
 
 /// What the tray and a second launch ask of the window. They set a flag and
 /// request a repaint; eframe runs `App::logic` even while the window is hidden.
@@ -19,6 +20,8 @@ pub struct Shell {
     /// Without a tray icon there is no way back, so closing quits.
     pub has_tray: bool,
     pub close_to_tray: bool,
+    /// The tray shows the app's coloured icon instead of the white one.
+    pub colour_tray_icon: bool,
     pub hidden: bool,
     /// `--tray`: hide as soon as the first frame is up.
     pub start_hidden: bool,
@@ -31,10 +34,16 @@ impl Shell {
             signals: Arc::default(),
             has_tray: false,
             close_to_tray: std::fs::read_to_string(data_dir.join(SETTING)).map_or(true, |s| s.trim() != "0"),
+            colour_tray_icon: std::fs::read_to_string(data_dir.join(ICON_SETTING)).is_ok_and(|s| s.trim() == "colour"),
             hidden: false,
             start_hidden: false,
             quitting: false,
         }
+    }
+
+    pub fn set_colour_tray_icon(&mut self, data_dir: &Path, on: bool) {
+        self.colour_tray_icon = on;
+        let _ = std::fs::write(data_dir.join(ICON_SETTING), if on { "colour" } else { "white" });
     }
 
     pub fn set_close_to_tray(&mut self, data_dir: &Path, on: bool) {
@@ -142,6 +151,9 @@ mod tests {
         s.has_tray = true;
         s.set_close_to_tray(&dir, false);
         assert!(!Shell::new(&dir).close_to_tray, "remembered");
+        assert!(!s.colour_tray_icon, "white by default");
+        s.set_colour_tray_icon(&dir, true);
+        assert!(Shell::new(&dir).colour_tray_icon, "remembered");
         assert!(!tick(&ctx, &mut s, true).contains(&ViewportCommand::CancelClose));
     }
 }

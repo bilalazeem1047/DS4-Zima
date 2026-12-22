@@ -1,14 +1,15 @@
-//! The lightbar colour picker: a hue and saturation wheel with a brightness
-//! slider, opened by clicking a light in the live view. It changes the
+//! The lightbar colour picker: a hue and saturation wheel with hue and
+//! brightness sliders, opened by clicking a light in the live view. It changes the
 //! controller's profile, so every controller on that profile follows.
 use super::editor::widgets::{hex, slider};
 use crate::app::{App, Pending};
 use crate::profile_xml::{LightCfg, LightMode, ProfileDoc};
 use crate::protocol::{Controller, Kind, Req};
-use eframe::egui::{self, epaint::Mesh, pos2, vec2, Color32, Pos2, RichText, Sense, Shape, Stroke, Ui};
+use eframe::egui::{self, epaint::Mesh, pos2, vec2, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui};
 use zima_ui::{theme::*, *};
 
 const WHEEL: f32 = 220.0;
+const SLIDER: f32 = 180.0;
 /// The least time between two colours sent while dragging, in seconds.
 const SEND_EVERY: f64 = 0.12;
 
@@ -126,9 +127,15 @@ impl App {
             ui.vertical_centered(|ui| pick.touched |= wheel(ui, &mut pick.hsv));
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                ui.label(caption("Brightness"));
+                slider_label(ui, "Hue");
+                pick.touched |= hue_slider(ui, &mut pick.hsv, SLIDER);
+                ui.label(caption(&format!("{}\u{b0}", (pick.hsv.h * 360.0).round() as i32)));
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                slider_label(ui, "Brightness");
                 let mut v = f64::from(pick.hsv.v) * 100.0;
-                if slider(ui, &mut v, 0.0, 100.0, 1.0, 180.0) {
+                if slider(ui, &mut v, 0.0, 100.0, 1.0, SLIDER) {
                     pick.hsv.v = (v / 100.0) as f32;
                     pick.touched = true;
                 }
@@ -175,6 +182,62 @@ impl App {
             self.light = Some(pick);
         }
     }
+}
+
+/// The name in front of a slider, in a column so the sliders line up.
+fn slider_label(ui: &mut Ui, text: &str) {
+    ui.allocate_ui_with_layout(vec2(68.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(vec2(68.0, 24.0));
+        ui.label(caption(text));
+    });
+}
+
+/// A rainbow track that sets the hue. On white or black it also turns the
+/// saturation or brightness up, so the pick shows. Returns true when used.
+fn hue_slider(ui: &mut Ui, hsv: &mut Hsv, width: f32) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
+    let resp = ui.interact(rect, egui::Id::unique("light-hue"), Sense::click_and_drag());
+    let track = Rect::from_min_max(pos2(rect.left() + 9.0, rect.center().y - 4.0), pos2(rect.right() - 9.0, rect.center().y + 4.0));
+    let mut changed = false;
+    if resp.is_pointer_button_down_on() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            hsv.h = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0);
+            if hsv.s < 0.05 {
+                hsv.s = 1.0;
+            }
+            if hsv.v < 0.05 {
+                hsv.v = 1.0;
+            }
+            changed = true;
+        }
+    }
+    // six straight runs are exactly the hue circle
+    const STOPS: u32 = 6;
+    let mut mesh = Mesh::default();
+    for i in 0..=STOPS {
+        let h = i as f32 / STOPS as f32;
+        let x = track.left() + track.width() * h;
+        let colour = Hsv { h, s: 1.0, v: 1.0 }.colour();
+        mesh.colored_vertex(pos2(x, track.top()), colour);
+        mesh.colored_vertex(pos2(x, track.bottom()), colour);
+    }
+    for i in 0..STOPS {
+        let a = i * 2;
+        mesh.add_triangle(a, a + 1, a + 2);
+        mesh.add_triangle(a + 2, a + 1, a + 3);
+    }
+    let p = ui.painter();
+    // round ends
+    p.circle_filled(track.left_center(), 4.0, Color32::RED);
+    p.circle_filled(track.right_center(), 4.0, Color32::RED);
+    p.add(Shape::mesh(mesh));
+    let at = pos2(track.left() + track.width() * hsv.h, rect.center().y);
+    let r = if resp.hovered() || resp.dragged() { 8.0 } else { 7.0 };
+    p.circle_filled(at, r, Hsv { h: hsv.h, s: 1.0, v: 1.0 }.colour());
+    p.circle_stroke(at, r, Stroke::new(2.0, Color32::WHITE));
+    p.circle_stroke(at, r + 2.0, Stroke::new(1.0, Color32::BLACK));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Hue"));
+    changed
 }
 
 /// The wheel: hue around, saturation outwards, drawn at the current value

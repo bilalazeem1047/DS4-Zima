@@ -149,6 +149,13 @@ impl App {
                     self.shell.set_close_to_tray(&self.data_dir, on);
                 }
             });
+            ui.add_space(8.0);
+            row(ui, "Tray icon", |ui| {
+                let colour = usize::from(self.shell.colour_tray_icon);
+                if let Some(i) = segmented(ui, &["White", "Colour"], colour, None) {
+                    self.set_tray_icon(ui.ctx(), i == 1);
+                }
+            });
         });
     }
 

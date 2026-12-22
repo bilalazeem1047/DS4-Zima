@@ -362,19 +362,6 @@ pub fn dropdown(ui: &mut Ui, id: impl Hash + Debug, selected: &str, options: &[S
     picked
 }
 
-/// A dimmed backdrop behind a modal card; returns true if the scrim was clicked.
-pub fn scrim(ctx: &Context, id: &str) -> bool {
-    let area = egui::Area::new(Id::unique(id))
-        .order(egui::Order::Foreground)
-        .fixed_pos(egui::Pos2::ZERO)
-        .show(ctx, |ui| {
-            let screen = ctx.content_rect();
-            ui.painter().rect_filled(screen, 0.0, scrim_color());
-            ui.allocate_rect(screen, Sense::click())
-        });
-    area.inner.clicked()
-}
-
 /// Space helper so pages can speak in multiples of 4.
 pub fn gap(ui: &mut Ui, px: f32) {
     ui.add_space(px);
@@ -450,29 +437,28 @@ pub fn swatch(ui: &mut Ui, colour: Color32, selected: bool) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A modal card centred over a scrim. Returns true if the scrim was clicked
-/// or Escape pressed (the caller closes the modal).
+/// A modal card centred over a dimmed backdrop. Returns true if the backdrop
+/// was clicked or Escape pressed (the caller closes the modal).
+///
+/// The backdrop and the card share one layer: as two layers, a click on the
+/// backdrop raised it above the card for good, dimming the card and taking
+/// its clicks.
 pub fn modal(ctx: &Context, id: &str, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
-    let mut dismissed = scrim(ctx, &format!("{id}-scrim"));
-    egui::Area::new(Id::unique((id, "card")))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+    let frame = Frame::new()
+        .fill(CARD)
+        .corner_radius(radius(R_CARD))
+        .stroke(edge())
+        .shadow(ctx.global_style().visuals.window_shadow)
+        .inner_margin(Margin::same(24));
+    let shown = egui::Modal::new(Id::unique((id, "card")))
+        .backdrop_color(scrim_color())
+        .frame(frame)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(CARD)
-                .corner_radius(radius(R_CARD))
-                .stroke(edge())
-                .shadow(ui.visuals().window_shadow)
-                .inner_margin(Margin::same(24))
-                .show(ui, |ui| {
-                    ui.set_width(width);
-                    add(ui);
-                });
+            ui.set_width(width);
+            add(ui);
         });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        dismissed = true;
-    }
-    dismissed
+    // a click beside an open drop-down closes the drop-down only
+    !shown.any_popup_open && shown.should_close()
 }
 
 /// A passing message at the bottom right, on MENU.

@@ -16,14 +16,38 @@ fn raise(ctx: &Context, flag: &AtomicBool) {
 
 /// Must run on the thread that pumps the window's messages. The icon lives as
 /// long as the returned value.
-pub fn create(ctx: &Context, signals: Arc<Signals>) -> Result<TrayIcon, Box<dyn std::error::Error>> {
+/// The pixel size Windows draws notification-area icons at, for this DPI.
+fn small_icon_size() -> u32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    const SM_CXSMICON: i32 = 49;
+    // SAFETY: takes an index, returns a number
+    u32::try_from(unsafe { GetSystemMetrics(SM_CXSMICON) }).ok().filter(|s| *s > 0).unwrap_or(32)
+}
+
+fn image(colour: bool) -> Result<Icon, Box<dyn std::error::Error>> {
+    let image = if colour {
+        crate::icon::app_icon(32).ok_or("the app icon has no 32 px entry")?
+    } else {
+        crate::icon::white_icon(small_icon_size())
+    };
+    Ok(Icon::from_rgba(image.data, image.width, image.height)?)
+}
+
+pub fn set_icon(tray: &TrayIcon, colour: bool) -> Result<(), Box<dyn std::error::Error>> {
+    tray.set_icon(Some(image(colour)?))?;
+    Ok(())
+}
+
+pub fn create(ctx: &Context, signals: Arc<Signals>, colour: bool) -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let menu = Menu::new();
     menu.append(&MenuItem::with_id(OPEN, "Open DS4Zima", true, None))?;
     menu.append(&MenuItem::with_id(QUIT, "Quit", true, None))?;
-    let image = crate::icon::app_icon(32).ok_or("the app icon has no 32 px entry")?;
     let tray = TrayIconBuilder::new()
         .with_tooltip("DS4 Zima")
-        .with_icon(Icon::from_rgba(image.data, image.width, image.height)?)
+        .with_icon(image(colour)?)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()?;
