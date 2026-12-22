@@ -1223,7 +1223,8 @@ namespace DS4WinWPF.DS4Control.DTOXml
             }
 
             destination.deviceOptions.DS4DeviceOpts.Enabled = DeviceOptions.DS4SupportSettings.Enabled;
-            destination.deviceOptions.AutomaticallyEnableControllerSupport = DeviceOptions.AutomaticallyEnableControllerSupport;
+            if (DeviceOptions.HasAutomaticSupportSetting)
+                destination.deviceOptions.AutomaticallyEnableControllerSupport = DeviceOptions.AutomaticallyEnableControllerSupport;
             destination.deviceOptions.BluetoothIdleShutdown = DeviceOptions.BluetoothIdleShutdown;
             destination.deviceOptions.ManuallyDisabledSupport = DeviceOptions.ManuallyDisabledSupport < 0
                 ? (int)DeviceOptions.GetLegacyExplicitOptOuts()
@@ -1289,7 +1290,15 @@ namespace DS4WinWPF.DS4Control.DTOXml
 
     public class InputDeviceOptions
     {
-        public bool AutomaticallyEnableControllerSupport { get; set; }
+        private bool? automaticallyEnableControllerSupport;
+        public bool AutomaticallyEnableControllerSupport
+        {
+            get => automaticallyEnableControllerSupport ?? false;
+            set => automaticallyEnableControllerSupport = value;
+        }
+
+        // A file without the element keeps the value the program started with.
+        internal bool HasAutomaticSupportSetting => automaticallyEnableControllerSupport.HasValue;
 
         internal BluetoothIdleShutdownPreference BluetoothIdleShutdown { get; set; } = new();
 

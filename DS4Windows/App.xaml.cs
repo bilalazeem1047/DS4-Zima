@@ -477,6 +477,10 @@ namespace DS4WinWPF
             StartupDiag(logger, $"App bootstrap pid={Environment.ProcessId} admin={DS4Windows.Global.IsAdministrator()} cwd=\"{Environment.CurrentDirectory}\" cmd=\"{Environment.CommandLine}\"");
             StartupDiag(logger, $"Exe location=\"{DS4Windows.Global.exelocation}\" configPath=\"{DS4Windows.Global.appdatapath}\" firstRun={firstRun}");
 
+            // DS4 Zima: every common controller works out of the box. Saved
+            // choices are read on top of these.
+            if (parser.Headless) DS4Windows.Global.DeviceOptions.ApplyZimaDefaults();
+
             StartupDiag(logger, "DS4Windows.Global.Load begin");
             bool readAppConfig = DS4Windows.Global.Load();
             DS4Forms.AppToolTips.Initialize();
@@ -491,7 +495,8 @@ namespace DS4WinWPF
             // Ask user which devices the mapper should attempt to open when detected.
             // Currently only support DS4 by default to avoid extra complications from
             // Steam Input
-            if (firstRun)
+            // DS4 Zima: the headless core shows no window; its UI has the toggles.
+            if (firstRun && !parser.Headless)
             {
                 DS4Forms.FirstLaunchUtilWindow firstLaunchUtilWin =
                     new DS4Forms.FirstLaunchUtilWindow(DS4Windows.Global.DeviceOptions);

@@ -61,6 +61,7 @@ namespace DS4WinWPF.DS4Control.Zima
         private string lastControllers = string.Empty;
         private string lastSlots = string.Empty;
         private string lastProfiles = string.Empty;
+        private string lastSupport = string.Empty;
         private readonly string[] lastInputKey = new string[Global.MAX_DS4_CONTROLLER_COUNT];
         private readonly long[] lastInputSent = new long[Global.MAX_DS4_CONTROLLER_COUNT];
 
@@ -624,6 +625,27 @@ namespace DS4WinWPF.DS4Control.Zima
                     return new JsonObject { ["settings"] = ZimaSettingsMap.Snapshot() };
                 }
 
+                case "deviceSupport.get":
+                    return new JsonObject { ["families"] = ZimaDeviceSupport.BuildSupport(Global.DeviceOptions) };
+
+                case "deviceSupport.set":
+                {
+                    string familyName = RequireString(request, "family");
+                    if (!ZimaDeviceSupport.TryParseFamily(familyName, out ControllerSupportFamily family))
+                    {
+                        throw new ZimaException("badvalue", $"Unknown controller family '{familyName}'.");
+                    }
+
+                    if (request["enabled"] is not JsonValue enabledValue || !enabledValue.TryGetValue(out bool enabled))
+                    {
+                        throw new ZimaException("badrequest", "Missing 'enabled'.");
+                    }
+
+                    await Task.Run(() => SetDeviceSupport(family, enabled)).ConfigureAwait(false);
+                    controllersDirty = true;
+                    return new JsonObject { ["families"] = ZimaDeviceSupport.BuildSupport(Global.DeviceOptions) };
+                }
+
                 case "controller.disconnect":
                 {
                     DS4Device device = RequireDevice(RequireIndex(request));
@@ -692,6 +714,22 @@ namespace DS4WinWPF.DS4Control.Zima
 
                 default:
                     throw new ZimaException("unknown", $"Unknown message type '{type}'.");
+            }
+        }
+
+        private void SetDeviceSupport(ControllerSupportFamily family, bool enabled)
+        {
+            Global.DeviceOptions.SetManualSupport(family, enabled);
+            if (!Global.Save())
+            {
+                throw new ZimaException("failed", "Settings could not be saved.");
+            }
+
+            // Pick up an already connected controller without replugging it.
+            if (enabled && service.running)
+            {
+                service.RefreshGameCubeBluetoothSupport();
+                host.Hotplug.QueueHotplugScan(queueBehindActiveScan: true);
             }
         }
 
@@ -978,7 +1016,10 @@ namespace DS4WinWPF.DS4Control.Zima
             JsonArray controllers = BuildControllers();
             JsonArray slots = BuildSlots();
             JsonArray profiles = BuildProfiles();
-            lastControllers = controllers.ToJsonString();
+            JsonArray blocked = ZimaDeviceSupport.BuildBlocked(service.GetBlockedControllers());
+            JsonObject support = ZimaDeviceSupport.BuildSupport(Global.DeviceOptions);
+            lastControllers = controllers.ToJsonString() + blocked.ToJsonString();
+            lastSupport = support.ToJsonString();
             lastSlots = slots.ToJsonString();
             lastProfiles = profiles.ToJsonString();
             runningDirty = false;
@@ -987,6 +1028,8 @@ namespace DS4WinWPF.DS4Control.Zima
             {
                 ["t"] = "snapshot",
                 ["controllers"] = controllers,
+                ["blockedDevices"] = blocked,
+                ["deviceSupport"] = support,
                 ["slots"] = slots,
                 ["profiles"] = profiles,
                 ["settings"] = ZimaSettingsMap.Snapshot(),
@@ -1099,11 +1142,25 @@ namespace DS4WinWPF.DS4Control.Zima
             }
 
             JsonArray controllers = BuildControllers();
-            string controllersText = controllers.ToJsonString();
+            JsonArray blocked = ZimaDeviceSupport.BuildBlocked(service.GetBlockedControllers());
+            string controllersText = controllers.ToJsonString() + blocked.ToJsonString();
             if (controllersText != lastControllers)
             {
                 lastControllers = controllersText;
-                s.Enqueue(s.Events, new JsonObject { ["t"] = "controllers", ["controllers"] = controllers }.ToJsonString());
+                s.Enqueue(s.Events, new JsonObject
+                {
+                    ["t"] = "controllers",
+                    ["controllers"] = controllers,
+                    ["blockedDevices"] = blocked,
+                }.ToJsonString());
+            }
+
+            JsonObject support = ZimaDeviceSupport.BuildSupport(Global.DeviceOptions);
+            string supportText = support.ToJsonString();
+            if (supportText != lastSupport)
+            {
+                lastSupport = supportText;
+                s.Enqueue(s.Events, new JsonObject { ["t"] = "deviceSupport", ["families"] = support }.ToJsonString());
             }
 
             JsonArray slots = BuildSlots();

@@ -16,6 +16,10 @@ pub struct Model {
     pub have_snapshot: bool,
     pub running: bool,
     pub controllers: Vec<Controller>,
+    /// Connected controllers ignored because their family is off.
+    pub blocked: Vec<Blocked>,
+    /// Empty when the core is older than v1.2.
+    pub support: Support,
     pub slots: Vec<Slot>,
     pub profiles: Vec<String>,
     pub settings: Settings,
@@ -60,6 +64,8 @@ impl Default for Model {
             have_snapshot: false,
             running: false,
             controllers: vec![],
+            blocked: vec![],
+            support: Support::new(),
             slots: vec![],
             profiles: vec![],
             settings: Settings::new(),
@@ -87,7 +93,9 @@ impl Model {
     /// state; the app handles them.
     pub fn apply(&mut self, ev: &Event) {
         match ev {
-            Event::Snapshot { controllers, slots, profiles, settings, running } => {
+            Event::Snapshot { controllers, blocked, support, slots, profiles, settings, running } => {
+                self.blocked = blocked.clone();
+                self.support = support.clone();
                 self.controllers = controllers.clone();
                 self.slots = slots.clone();
                 self.profiles = profiles.clone();
@@ -95,12 +103,14 @@ impl Model {
                 self.running = *running;
                 self.have_snapshot = true;
             }
-            Event::Controllers { controllers } => {
+            Event::Controllers { controllers, blocked } => {
+                self.blocked = blocked.clone();
                 self.controllers = controllers.clone();
                 let alive: Vec<u32> = controllers.iter().map(|c| c.index).collect();
                 self.links.retain(|i, _| alive.contains(i));
                 self.inputs.retain(|i, _| alive.contains(i));
             }
+            Event::DeviceSupport { families } => self.support = families.clone(),
             Event::Slots { slots } => self.slots = slots.clone(),
             Event::Profiles { profiles } => self.profiles = profiles.clone(),
             Event::Input(i) => {
@@ -331,7 +341,7 @@ mod tests {
         m.apply(&Event::Link { index: 3, latency_ms: 5.0, drops_last_hour: 1 });
         m.apply(&Event::Input(crate::mock::fake_input(3, 0.0)));
         let keep: Vec<Controller> = m.controllers.iter().filter(|c| c.index != 3).cloned().collect();
-        m.apply(&Event::Controllers { controllers: keep });
+        m.apply(&Event::Controllers { controllers: keep, blocked: vec![] });
         assert!(m.links.is_empty() && m.inputs.is_empty());
     }
 

@@ -116,6 +116,7 @@ namespace DS4WinWPF.DS4Control.Zima
             service.RunningChanged += Service_RunningChanged;
             service.HotplugController += Service_ControllerAdded;
             service.RemovedController += Service_ControllerRemoved;
+            service.ControllerSupportDetected += Service_ControllerSupportDetected;
 
             SetupPowerEvents();
         }
@@ -203,6 +204,25 @@ namespace DS4WinWPF.DS4Control.Zima
         private void Service_ControllerAdded(ControlService sender, DS4Device device, int index)
         {
             hotplug.CancelBoundedHotplugRecovery();
+        }
+
+        // Keep an automatic enable across restarts, as the window does.
+        private void Service_ControllerSupportDetected(ControllerSupportFamily family, string name,
+            bool automaticallyEnabled)
+        {
+            if (!automaticallyEnabled) return;
+            dispatcher.InvokeAsync(() =>
+            {
+                if (!Global.Save())
+                {
+                    AppLogger.LogToGui("Controller support settings could not be saved.", true);
+                }
+
+                if (family == ControllerSupportFamily.GameCube)
+                {
+                    service.RefreshGameCubeBluetoothSupport();
+                }
+            });
         }
 
         private void Service_ControllerRemoved(ControlService sender, DS4Device device, int index)
@@ -623,6 +643,7 @@ namespace DS4WinWPF.DS4Control.Zima
             service.RunningChanged -= Service_RunningChanged;
             service.HotplugController -= Service_ControllerAdded;
             service.RemovedController -= Service_ControllerRemoved;
+            service.ControllerSupportDetected -= Service_ControllerSupportDetected;
 
             lock (powerTransitionLock)
             {

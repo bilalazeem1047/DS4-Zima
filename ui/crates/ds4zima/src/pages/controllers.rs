@@ -3,7 +3,7 @@ use super::joycon_art::{face_diagram, joycon_art, paint_chain, paint_hold_glyph,
 use crate::app::App;
 use crate::joycon::{can_drop, hold_label, show_tip, Fx};
 use crate::model::CardGroup;
-use crate::protocol::{Conn, Controller, Hold, Req};
+use crate::protocol::{family_label, Conn, Controller, Hold, Req};
 use eframe::egui::{self, vec2, Align, Align2, Color32, FontId, Id, Layout, Order, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
 use zima_ui::{theme::*, *};
 
@@ -22,6 +22,10 @@ impl App {
         page_title(ui, "Controllers");
         ui.add_space(24.0);
         let cards = self.model.cards();
+        if cards.is_empty() && !self.model.blocked.is_empty() {
+            self.blocked_cards(ui);
+            return;
+        }
         if cards.is_empty() {
             card(ui, |ui| {
                 ui.add_space(16.0);
@@ -43,6 +47,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let dragging = egui::DragAndDrop::payload::<u32>(&ctx).map(|i| *i);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.blocked_cards(ui);
             for item in &items {
                 match item {
                     Item::Card(g) => {
@@ -58,6 +63,40 @@ impl App {
             self.drag_ghost(&ctx, d);
         }
         self.picker_layer(&ctx);
+    }
+
+    /// One card per switched-off family that has a controller connected.
+    fn blocked_cards(&mut self, ui: &mut Ui) {
+        let mut shown: Vec<String> = vec![];
+        let mut turn_on = None;
+        for b in &self.model.blocked {
+            if shown.contains(&b.family) {
+                continue;
+            }
+            shown.push(b.family.clone());
+            let label = family_label(&b.family);
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let title = format!("{} found, but {label} support is off", b.name);
+                ui.add(egui::Label::new(RichText::new(title).size(TEXT_TITLE).color(Color32::WHITE)).wrap());
+                ui.add_space(4.0);
+                let how = match b.conn {
+                    Conn::BT => "over Bluetooth",
+                    Conn::USB => "over USB",
+                    Conn::SONYWA => "through the Sony adapter",
+                    Conn::Other => "to this PC",
+                };
+                ui.add(egui::Label::new(secondary(&format!("It is connected {how}. Turn support on to use it."))).wrap());
+                ui.add_space(12.0);
+                if accent_button(ui, "Turn on").clicked() {
+                    turn_on = Some(b.family.clone());
+                }
+            });
+            ui.add_space(CARD_GAP);
+        }
+        if let Some(family) = turn_on {
+            self.send(Req::DeviceSupportSet { family, enabled: true });
+        }
     }
 
     /// The cards to show, with a pair that is joining or splitting turned into an animation.

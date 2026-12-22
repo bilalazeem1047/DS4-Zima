@@ -428,7 +428,7 @@ namespace DS4Windows
                     switch2MagnetometerCalibrationStore,
                     switch2GyroCalibrationStore, switch2RawStickCalibrationStore,
                     () => Global.DeviceOptions.GameCubeDeviceOpts.Enabled,
-                    firstDetection => { ObserveGameCubeSupport(firstDetection, allowAutomatic: true); });
+                    firstDetection => { ObserveGameCube(firstDetection, allowAutomatic: true, usb: true); });
 
             Crc32Algorithm.InitializeTable(DS4Device.DefaultPolynomial);
 
@@ -934,9 +934,34 @@ namespace DS4Windows
             ObserveControllerSupport(ControlServiceDeviceOptions.GetSupportFamily(metaInfo.inputDevType),
                 metaInfo.name, firstDetection, allowAutomatic: true);
 
+        // Switch 2 GameCube pads are not found by the HID scan, so remember
+        // that one was skipped here. Cleared when the service stops.
+        private volatile bool gameCubeBlockedUsb;
+        private volatile bool gameCubeBlockedBluetooth;
+
         private bool ObserveGameCubeSupport(bool firstDetection, bool allowAutomatic) =>
-            ObserveControllerSupport(ControllerSupportFamily.GameCube, "GameCube Controller",
-                firstDetection, allowAutomatic);
+            ObserveGameCube(firstDetection, allowAutomatic, usb: false);
+
+        private bool ObserveGameCube(bool firstDetection, bool allowAutomatic, bool usb)
+        {
+            bool enabled = ObserveControllerSupport(ControllerSupportFamily.GameCube,
+                "GameCube Controller", firstDetection, allowAutomatic);
+            if (usb) gameCubeBlockedUsb = !enabled;
+            else gameCubeBlockedBluetooth = !enabled;
+            return enabled;
+        }
+
+        /// <summary>Connected controllers ignored because their family is off.</summary>
+        internal List<BlockedController> GetBlockedControllers()
+        {
+            List<BlockedController> list = new(DS4Devices.BlockedControllers);
+            if (gameCubeBlockedUsb)
+                list.Add(new(ControllerSupportFamily.GameCube, "GameCube Controller", ConnectionType.USB));
+            if (gameCubeBlockedBluetooth)
+                list.Add(new(ControllerSupportFamily.GameCube, "GameCube Controller", ConnectionType.BT));
+            list.RemoveAll(item => !running || deviceOptions.IsSupportEnabled(item.Family));
+            return list;
+        }
 
         private bool ObserveControllerSupport(ControllerSupportFamily family, string name,
             bool firstDetection, bool allowAutomatic)
@@ -3394,6 +3419,7 @@ namespace DS4Windows
                 StartupDiag("ControlService.Stop PlayStation feature outputs end");
                 StartupDiag("ControlService.Stop DS4Devices.stopControllers begin");
                 DS4Devices.stopControllers();
+                gameCubeBlockedUsb = gameCubeBlockedBluetooth = false;
                 StartupDiag("ControlService.Stop DS4Devices.stopControllers end");
                 slotManager.ClearControllerList();
 

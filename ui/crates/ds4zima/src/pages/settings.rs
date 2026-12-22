@@ -1,6 +1,6 @@
 use crate::app::App;
 use crate::model::humanize;
-use crate::protocol::Req;
+use crate::protocol::{Req, FAMILIES};
 use eframe::egui::{Align, Color32, DragValue, Layout, RichText, ScrollArea, Ui};
 use serde_json::{json, Value};
 use zima_ui::{accent, theme::*, *};
@@ -21,6 +21,9 @@ impl App {
         ui.add_space(16.0);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             self.appearance(ui);
+            if !self.model.support.is_empty() {
+                self.controller_types(ui);
+            }
             if !self.model.settings.is_empty() {
                 self.joycons(ui);
                 section_title(ui, "Controller service");
@@ -87,6 +90,28 @@ impl App {
             if let Some(v) = self.model.settings.get(key).cloned() {
                 self.send(Req::SettingsSet { key: key.to_owned(), value: v });
             }
+        }
+    }
+
+    fn controller_types(&mut self, ui: &mut Ui) {
+        section_title(ui, "Controller types");
+        let mut change = None;
+        card(ui, |ui| {
+            ui.label(caption("Only types that are on are picked up. Turning one off applies the next time it connects."));
+            for (key, label, hint) in FAMILIES {
+                let Some(&enabled) = self.model.support.get(key) else { continue };
+                ui.add_space(8.0);
+                row(ui, label, |ui| {
+                    let mut on = enabled;
+                    if switch(ui, &mut on).on_hover_text(hint).changed() {
+                        change = Some((key, on));
+                    }
+                });
+                ui.add(eframe::egui::Label::new(caption(hint)).wrap());
+            }
+        });
+        if let Some((family, enabled)) = change {
+            self.send(Req::DeviceSupportSet { family: family.to_owned(), enabled });
         }
     }
 

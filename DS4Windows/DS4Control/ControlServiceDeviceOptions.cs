@@ -44,6 +44,10 @@ namespace DS4Windows
         All = DualShock3 | DualShock4 | DualSense | SwitchPro | JoyCon | GameCube | GenericHid,
     }
 
+    /// <summary>A connected controller that is ignored because its family is off.</summary>
+    internal readonly record struct BlockedController(
+        ControllerSupportFamily Family, string Name, ConnectionType Connection);
+
     public class ControlServiceDeviceOptions
     {
         private readonly object supportGate = new();
@@ -51,6 +55,9 @@ namespace DS4Windows
         internal volatile bool AutomaticallyEnableControllerSupport;
         internal volatile BluetoothIdleShutdownPreference BluetoothIdleShutdown = new();
         internal event Action<ControllerSupportFamily> SupportChanged;
+
+        /// <summary>Families automatic enabling leaves alone; not persisted.</summary>
+        internal ControllerSupportFamily AutomaticSupportExclusions;
 
         internal int ManuallyDisabledSupport
         {
@@ -87,13 +94,34 @@ namespace DS4Windows
             lock (supportGate)
             {
                 if (!AutomaticallyEnableControllerSupport || family == ControllerSupportFamily.None ||
-                    (manuallyDisabledSupport & family) != 0 || IsSupportEnabled(family))
+                    ((manuallyDisabledSupport | AutomaticSupportExclusions) & family) != 0 ||
+                    IsSupportEnabled(family))
                     return false;
 
                 SetSupportEnabled(family, true);
             }
             SupportChanged?.Invoke(family);
             return true;
+        }
+
+        /// <summary>
+        /// DS4 Zima headless defaults, applied before the settings file is
+        /// read so that anything saved there still wins. DS3 (needs a
+        /// third-party driver) and GameCube (opt-in upstream) stay off until
+        /// the user turns them on.
+        /// </summary>
+        internal void ApplyZimaDefaults()
+        {
+            lock (supportGate)
+            {
+                AutomaticallyEnableControllerSupport = true;
+                AutomaticSupportExclusions = ControllerSupportFamily.DualShock3 | ControllerSupportFamily.GameCube;
+                SetSupportEnabled(ControllerSupportFamily.DualShock4, true);
+                SetSupportEnabled(ControllerSupportFamily.DualSense, true);
+                SetSupportEnabled(ControllerSupportFamily.SwitchPro, true);
+                SetSupportEnabled(ControllerSupportFamily.JoyCon, true);
+                SetSupportEnabled(ControllerSupportFamily.GenericHid, true);
+            }
         }
 
         internal void SetManualSupport(ControllerSupportFamily family, bool enabled)

@@ -273,6 +273,9 @@ impl App {
                     if let Some(list) = rest.get("profiles").and_then(|p| p.as_array()) {
                         self.model.profiles = list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
                     }
+                    if let Some(families) = rest.get("families").and_then(|f| serde_json::from_value(f.clone()).ok()) {
+                        self.model.support = families;
+                    }
                     match self.pending.remove(&id) {
                         Some(Pending::ExportTo(path)) => match rest.get("xml").and_then(|x| x.as_str()) {
                             Some(xml) => match std::fs::write(&path, xml) {
@@ -874,6 +877,52 @@ mod tests {
         w.fits();
         assert_eq!(w.count("Link"), 0);
         assert!(w.count("Turn on a right Joy-Con to link") > 0);
+    }
+
+    #[test]
+    fn a_switched_off_controller_can_be_turned_on_from_its_card() {
+        let mut w = Win::new("ds4zima-blocked-1");
+        assert_eq!(w.count("DualSense found, but DualSense support is off"), 1);
+        w.fits();
+        w.click("Turn on");
+        w.settle();
+        assert_eq!(w.count("DualSense found, but DualSense support is off"), 0);
+        assert!(w.app.model.support["DualSense"]);
+        assert!(w.app.model.controller(6).is_some());
+    }
+
+    #[test]
+    fn the_blocked_card_replaces_the_empty_list_message() {
+        let mut w = Win::new("ds4zima-blocked-2");
+        w.app.model.controllers.clear();
+        w.frame(vec![]);
+        w.frame(vec![]);
+        assert_eq!(w.count("Turn on"), 1);
+        assert_eq!(w.count("No controllers yet"), 0);
+        w.app.model.blocked.clear();
+        w.frame(vec![]);
+        w.frame(vec![]);
+        assert_eq!(w.count("Turn on"), 0);
+        assert_eq!(w.count("No controllers yet"), 1);
+    }
+
+    #[test]
+    fn controller_types_are_listed_and_switchable() {
+        let mut w = Win::new("ds4zima-types");
+        w.app.page = Page::Settings;
+        w.settle();
+        assert_eq!(w.count("Controller types"), 1);
+        for (_, label, _) in crate::protocol::FAMILIES {
+            assert!(w.count(label) >= 1, "{label}");
+        }
+        w.fits();
+        // the switch sits at the right end of its row: window margin, card
+        // padding, then half a switch
+        let y = w.find("DualShock 3").y;
+        let x = w.size.x - 32.0 - 16.0 - 20.0;
+        w.click_at(egui::pos2(x, y));
+        w.settle();
+        assert!(w.app.model.support["DS3"]);
     }
 
     #[test]

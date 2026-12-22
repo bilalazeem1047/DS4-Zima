@@ -1,4 +1,4 @@
-//! Message types of the core <-> UI pipe protocol v1 (docs/zima/api.md).
+//! Message types of the core <-> UI pipe protocol v1.2 (docs/zima/api.md).
 #![allow(dead_code)]
 //! One JSON object per line, `t` is the type, requests carry `id`.
 use serde::{Deserialize, Serialize};
@@ -178,6 +178,32 @@ pub struct Slot {
     pub input_index: Option<u32>,
 }
 
+/// A connected controller the core ignores because its family is off (v1.2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Blocked {
+    pub family: String,
+    pub name: String,
+    pub conn: Conn,
+}
+
+/// Family name -> enabled (v1.2).
+pub type Support = BTreeMap<String, bool>;
+
+/// The controller families in the order the UI lists them: key, label, hint.
+pub const FAMILIES: [(&str, &str, &str); 7] = [
+    ("DS4", "DualShock 4", "PlayStation 4 controllers and most that copy them."),
+    ("DualSense", "DualSense", "PlayStation 5 controllers, including the Edge."),
+    ("SwitchPro", "Switch Pro", "The original Nintendo Switch Pro Controller."),
+    ("JoyCon", "Joy-Con", "Original Nintendo Switch Joy-Cons."),
+    ("GenericHid", "Generic gamepad", "Other supported gamepads, such as the Nyx Joy-Con."),
+    ("DS3", "DualShock 3", "Needs a separate driver such as DsHidMini."),
+    ("GameCube", "GameCube", "The Nintendo Switch 2 GameCube controller."),
+];
+
+pub fn family_label(key: &str) -> &str {
+    FAMILIES.iter().find(|f| f.0 == key).map_or(key, |f| f.1)
+}
+
 /// Flat key -> bool | number | string. Sorted so the Settings page is stable.
 pub type Settings = BTreeMap<String, Value>;
 
@@ -246,6 +272,10 @@ pub enum Event {
     Busy,
     Snapshot {
         controllers: Vec<Controller>,
+        #[serde(default, rename = "blockedDevices")]
+        blocked: Vec<Blocked>,
+        #[serde(default, rename = "deviceSupport")]
+        support: Support,
         slots: Vec<Slot>,
         profiles: Vec<String>,
         settings: Settings,
@@ -253,6 +283,12 @@ pub enum Event {
     },
     Controllers {
         controllers: Vec<Controller>,
+        #[serde(default, rename = "blockedDevices")]
+        blocked: Vec<Blocked>,
+    },
+    #[serde(rename = "deviceSupport")]
+    DeviceSupport {
+        families: Support,
     },
     Slots {
         slots: Vec<Slot>,
@@ -349,6 +385,10 @@ pub enum Req {
     JoyconUnlink { index: u32 },
     #[serde(rename = "joycon.setHold")]
     JoyconSetHold { index: u32, hold: Hold },
+    #[serde(rename = "deviceSupport.get")]
+    DeviceSupportGet,
+    #[serde(rename = "deviceSupport.set")]
+    DeviceSupportSet { family: String, enabled: bool },
     #[serde(rename = "log.export")]
     LogExport { path: String },
     #[serde(rename = "ping")]
@@ -482,7 +522,8 @@ mod tests {
             r#"{{"t":"snapshot","controllers":[{CONTROLLER}],"slots":[{{"slot":1,"type":"X360","permanent":false,"inputIndex":0}},{{"slot":2,"type":"Empty","permanent":true,"inputIndex":null}}],"profiles":["Default","Xbox"],"settings":{{"a":true,"b":3,"c":"x"}},"running":true}}"#
         );
         match Event::parse(&line).unwrap() {
-            Event::Snapshot { controllers, slots, profiles, settings, running } => {
+            Event::Snapshot { controllers, slots, profiles, settings, running, blocked, support } => {
+                assert!(blocked.is_empty() && support.is_empty(), "a v1.1 core sends neither");
                 assert_eq!(controllers.len(), 1);
                 assert_eq!(slots[1].ty, OutputType::Empty);
                 assert_eq!(slots[0].input_index, Some(0));
@@ -557,6 +598,27 @@ mod tests {
         assert!(matches!(g, Event::JoyconGesture { kind: GestureKind::Linked, .. }));
         let e = Event::parse(r#"{"t":"err","id":9,"code":"ambiguous","msg":"two candidates","candidates":[3,5]}"#).unwrap();
         assert_eq!(e, Event::Err { id: 9, code: "ambiguous".into(), msg: "two candidates".into(), candidates: vec![3, 5] });
+    }
+
+    #[test]
+    fn device_support_messages_match_api() {
+        let line = r#"{"t":"controllers","controllers":[],"blockedDevices":[{"family":"DualSense","name":"DualSense","conn":"BT"}]}"#;
+        match Event::parse(line).unwrap() {
+            Event::Controllers { blocked, .. } => {
+                assert_eq!(blocked, vec![Blocked { family: "DualSense".into(), name: "DualSense".into(), conn: Conn::BT }]);
+            }
+            other => panic!("{other:?}"),
+        }
+        let line = r#"{"t":"deviceSupport","families":{"DS4":true,"DualSense":false}}"#;
+        match Event::parse(line).unwrap() {
+            Event::DeviceSupport { families } => assert!(families["DS4"] && !families["DualSense"]),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            req_json(1, Req::DeviceSupportSet { family: "DualSense".into(), enabled: true }),
+            json!({"t":"deviceSupport.set","id":1,"family":"DualSense","enabled":true})
+        );
+        assert_eq!(req_json(2, Req::DeviceSupportGet), json!({"t":"deviceSupport.get","id":2}));
     }
 
     #[test]

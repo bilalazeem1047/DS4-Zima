@@ -121,3 +121,41 @@ the player holds it sideways (rail facing away, SL/SR on top):
 - SL = L1, SR = R1. A single Joy-Con has no d-pad, so no d-pad output.
 - Motion is rotated the same way (already implemented in
   LegacyJoyConProfileProjection).
+
+## v1.2: controller types
+
+The core ignores controllers whose family is switched off. v1.2 reports them
+and lets the UI turn families on and off. The handshake `proto` stays 1; every
+addition is a new field, event or request.
+
+Families: `DS4`, `DualSense`, `SwitchPro`, `JoyCon`, `GenericHid`, `DS3`,
+`GameCube`.
+
+`snapshot` gains:
+- `deviceSupport`: `{"DS4":true,"DualSense":false,...}` (all seven families).
+- `blockedDevices`: `[{"family":"DualSense","name":"DualSense","conn":"BT"}]`,
+  connected controllers that are ignored because their family is off. Empty
+  while the service is stopped.
+
+The `controllers` event carries `blockedDevices` too, and is also sent when
+only that list changes. Event `deviceSupport`
+`{"t":"deviceSupport","families":{...}}` is sent when a family changes (for
+example when the core turns one on by itself).
+
+Requests:
+- `deviceSupport.get` -> `{"families":{...}}`
+- `deviceSupport.set` `{"family":"DualSense","enabled":true}` ->
+  `{"families":{...}}`. Saved at once. Turning a family on looks for
+  connected controllers again. Turning it off applies the next time such a
+  controller connects, and the core never turns it back on by itself. Errors:
+  `badvalue` (unknown family), `badrequest`, `failed` (could not save).
+
+Defaults (headless core): DS4, DualSense, SwitchPro, JoyCon and GenericHid are
+on, and a detected controller's family is turned on automatically. DS3 (needs
+a third-party driver) and GameCube (opt-in upstream) stay off until turned on.
+Values already saved in `Profiles.xml` win: a family saved as off stays off,
+and shows up in `blockedDevices`, unless the file has automatic enabling on and
+the user never turned that family off.
+
+A Switch 2 GameCube pad is listed until the service stops or the family is
+turned on, even if it is unplugged first.

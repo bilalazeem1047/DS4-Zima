@@ -127,6 +127,9 @@ namespace DS4Windows
         public static CheckPendingDevice PreparePendingDevice = null;
         internal static Func<VidPidInfo, bool, bool> DisabledControllerDetected;
         private static HashSet<string> disabledSupportPaths = new(StringComparer.OrdinalIgnoreCase);
+        private static volatile BlockedController[] blockedControllers = Array.Empty<BlockedController>();
+        /// <summary>Devices the last scan skipped because their family is off.</summary>
+        internal static IReadOnlyList<BlockedController> BlockedControllers => blockedControllers;
         public static bool isExclusiveMode = false;
         internal const int SONY_VID = 0x054C;
         internal const int RAZER_VID = 0x1532;
@@ -526,6 +529,7 @@ namespace DS4Windows
             lock (Devices)
             {
                 var observedDisabledPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var blocked = new List<BlockedController>();
                 IEnumerable<HidDevice> hDevices = HidDevices.EnumerateDS4(knownDevices, IsGenericHidGamepadCandidate);
                 hDevices = hDevices.Where(d =>
                 {
@@ -541,7 +545,15 @@ namespace DS4Windows
 
                     bool firstDetection = observedDisabledPaths.Add(d.DevicePath) &&
                         !disabledSupportPaths.Contains(d.DevicePath);
-                    return DisabledControllerDetected(metainfo, firstDetection);
+                    bool use = DisabledControllerDetected(metainfo, firstDetection);
+                    if (!use)
+                    {
+                        blocked.Add(new BlockedController(
+                            ControlServiceDeviceOptions.GetSupportFamily(metainfo.inputDevType),
+                            metainfo.name, metainfo.checkConnection(d)));
+                    }
+
+                    return use;
                 });
 
                 hDevices = hDevices.Where(IsRealDS4).Select(dev => dev);
@@ -560,6 +572,7 @@ namespace DS4Windows
 
                 List<HidDevice> tempList = hDevices.ToList();
                 disabledSupportPaths = observedDisabledPaths;
+                blockedControllers = blocked.Distinct().ToArray();
                 purgeHiddenExclusiveDevices();
                 tempList.AddRange(DisabledDevices);
                 int devCount = tempList.Count();
@@ -749,6 +762,7 @@ namespace DS4Windows
                 DevicePaths.Clear();
                 rejectedGenericPaths.Clear();
                 disabledSupportPaths.Clear();
+                blockedControllers = Array.Empty<BlockedController>();
                 deviceSerials.Clear();
                 DisabledDevices.Clear();
                 serialDevices.Clear();

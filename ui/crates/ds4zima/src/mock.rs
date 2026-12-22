@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 pub struct MockCore {
     pub controllers: Vec<Controller>,
+    /// Starts with a DualSense connected while its family is off.
+    pub blocked: Vec<Blocked>,
+    pub support: Support,
     pub slots: Vec<Slot>,
     pub profiles: Vec<(String, String)>,
     pub settings: Settings,
@@ -98,8 +101,12 @@ impl MockCore {
             line("warn", "Nyx Joy-Con: report rate lower than expected"),
             line("error", "Could not read profile 'Broken.xml'"),
         ];
+        let support = FAMILIES.iter().map(|f| (f.0.to_string(), !matches!(f.0, "DualSense" | "DS3" | "GameCube"))).collect();
+        let blocked = vec![Blocked { family: "DualSense".into(), name: "DualSense".into(), conn: Conn::BT }];
         MockCore {
             controllers,
+            blocked,
+            support,
             slots,
             profiles,
             settings,
@@ -119,9 +126,37 @@ impl MockCore {
         self.profiles.iter().map(|(n, _)| n.clone()).collect()
     }
 
+    fn blocked_now(&self) -> Vec<Blocked> {
+        self.blocked.iter().filter(|b| !self.support.get(&b.family).copied().unwrap_or(false)).cloned().collect()
+    }
+
+    fn controllers_event(&self) -> Event {
+        Event::Controllers { controllers: self.controllers.clone(), blocked: self.blocked_now() }
+    }
+
+    /// Turns a family on or off; a waiting DualSense appears when it is turned on.
+    fn set_support(&mut self, family: &str, enabled: bool) -> Vec<Event> {
+        self.support.insert(family.to_owned(), enabled);
+        if family == "DualSense" && enabled && self.blocked.iter().any(|b| b.family == family) {
+            self.blocked.retain(|b| b.family != family);
+            let mut ds = controller(6, "DualSense", Kind::DualSense, Conn::BT, 82, false, Some(6), OutputType::X360);
+            ds.color = Some("#FFFFFF".into());
+            self.controllers.push(ds);
+            if let Some(s) = self.slots.iter_mut().find(|s| s.slot == 6) {
+                s.ty = OutputType::X360;
+                s.input_index = Some(6);
+            }
+        }
+        let mut out = vec![Event::DeviceSupport { families: self.support.clone() }];
+        out.extend(self.changed());
+        out
+    }
+
     pub fn snapshot(&self) -> Event {
         Event::Snapshot {
             controllers: self.controllers.clone(),
+            blocked: self.blocked_now(),
+            support: self.support.clone(),
             slots: self.slots.clone(),
             profiles: self.profile_names(),
             settings: self.settings.clone(),
@@ -143,7 +178,7 @@ impl MockCore {
 
     /// The events after the controller list or the slots changed.
     fn changed(&self) -> Vec<Event> {
-        vec![Event::Controllers { controllers: self.controllers.clone() }, Event::Slots { slots: self.slots.clone() }]
+        vec![self.controllers_event(), Event::Slots { slots: self.slots.clone() }]
     }
 
     fn name_of(&self, i: u32) -> String {
@@ -249,7 +284,7 @@ impl MockCore {
                 } else if let Some(c) = self.controllers.iter_mut().find(|c| c.index == *index) {
                     c.profile = profile.clone();
                     out.push(Self::ok(id, json!({})));
-                    out.push(Event::Controllers { controllers: self.controllers.clone() });
+                    out.push(self.controllers_event());
                 } else {
                     out.push(Self::err(id, "nocontroller", "no such controller"));
                 }
@@ -304,7 +339,7 @@ impl MockCore {
                     }
                     out.push(Self::ok(id, json!({})));
                     out.push(Event::Profiles { profiles: self.profile_names() });
-                    out.push(Event::Controllers { controllers: self.controllers.clone() });
+                    out.push(self.controllers_event());
                 }
             }
             Req::ProfileDelete { name } => {
@@ -317,7 +352,7 @@ impl MockCore {
                     }
                     out.push(Self::ok(id, json!({})));
                     out.push(Event::Profiles { profiles: self.profile_names() });
-                    out.push(Event::Controllers { controllers: self.controllers.clone() });
+                    out.push(self.controllers_event());
                 }
             }
             Req::SlotSet { slot, ty, permanent } => match self.slots.iter_mut().find(|s| s.slot == *slot) {
@@ -349,7 +384,7 @@ impl MockCore {
                     }
                     out.push(Self::ok(id, json!({})));
                     out.push(self.push_log("info", &format!("{} disconnected", gone.name)));
-                    out.push(Event::Controllers { controllers: self.controllers.clone() });
+                    out.push(self.controllers_event());
                     out.push(Event::Slots { slots: self.slots.clone() });
                 } else {
                     out.push(Self::err(id, "nocontroller", "no such controller"));
@@ -417,9 +452,19 @@ impl MockCore {
                     Some(j) => {
                         j.hold = *hold;
                         out.push(Self::ok(id, json!({})));
-                        out.push(Event::Controllers { controllers: self.controllers.clone() });
+                        out.push(self.controllers_event());
                     }
                     None => out.push(Self::err(id, "nocontroller", "That is not a Joy-Con.")),
+                }
+            }
+            Req::DeviceSupportGet => out.push(Self::ok(id, json!({"families": self.support}))),
+            Req::DeviceSupportSet { family, enabled } => {
+                if FAMILIES.iter().any(|f| f.0 == family) {
+                    let events = self.set_support(family, *enabled);
+                    out.push(Self::ok(id, json!({"families": self.support})));
+                    out.extend(events);
+                } else {
+                    out.push(Self::err(id, "badvalue", "Unknown controller family."));
                 }
             }
             Req::LogExport { path } => {
@@ -460,7 +505,7 @@ impl MockCore {
             for c in self.controllers.iter_mut().filter(|c| !c.charging && c.battery > 1) {
                 c.battery -= 1;
             }
-            out.push(Event::Controllers { controllers: self.controllers.clone() });
+            out.push(self.controllers_event());
         }
         if let Some(left) = self.gesture_in.as_mut() {
             *left -= dt;
@@ -603,7 +648,9 @@ mod tests {
         let ev = m.handle(1, &Req::Hello { proto: 1, client: "t".into() });
         assert!(is_ok(&ev[0], 1));
         match &ev[1] {
-            Event::Snapshot { controllers, slots, profiles, settings, running } => {
+            Event::Snapshot { controllers, slots, profiles, settings, running, blocked, support } => {
+                assert_eq!(blocked[0].family, "DualSense");
+                assert!(!support["DualSense"] && support["DS4"]);
                 assert_eq!(controllers.len(), 6); // DS4, a linked pair, Nyx, two standalone Joy-Cons
                 assert_eq!(slots.len(), 8);
                 assert!(profiles.contains(&"Default".to_string()));
@@ -613,6 +660,19 @@ mod tests {
             e => panic!("{e:?}"),
         }
         assert!(matches!(ev[2], Event::Logbatch { .. }));
+    }
+
+    #[test]
+    fn turning_dualsense_on_brings_the_waiting_controller_in() {
+        let mut m = MockCore::new();
+        let ev = m.handle(1, &Req::DeviceSupportSet { family: "DualSense".into(), enabled: true });
+        assert!(is_ok(&ev[0], 1));
+        assert!(ev.iter().any(|e| matches!(e, Event::Controllers { controllers, blocked }
+            if blocked.is_empty() && controllers.iter().any(|c| c.kind == Kind::DualSense))));
+        // off again keeps the connected one, as the core does
+        m.handle(2, &Req::DeviceSupportSet { family: "DualSense".into(), enabled: false });
+        assert!(m.controllers.iter().any(|c| c.kind == Kind::DualSense));
+        assert!(is_err(&m.handle(3, &Req::DeviceSupportSet { family: "Wiimote".into(), enabled: true })[0], 3));
     }
 
     #[test]
