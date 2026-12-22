@@ -63,6 +63,7 @@ namespace DS4WinWPF.DS4Control.Zima
         private string lastProfiles = string.Empty;
         private string lastSupport = string.Empty;
         private readonly string[] lastInputKey = new string[Global.MAX_DS4_CONTROLLER_COUNT];
+        private readonly string[] lastGyro = new string[Global.MAX_DS4_CONTROLLER_COUNT];
         private readonly long[] lastInputSent = new long[Global.MAX_DS4_CONTROLLER_COUNT];
 
         private Thread acceptThread;
@@ -697,6 +698,24 @@ namespace DS4WinWPF.DS4Control.Zima
                     return null;
                 }
 
+                case "gyro.calibrate":
+                {
+                    if (!TryInt(request["slot"], out int slot) ||
+                        slot < 0 || slot >= ControlService.CURRENT_DS4_CONTROLLER_LIMIT)
+                    {
+                        throw new ZimaException("badindex", "Controller index out of range.");
+                    }
+
+                    RequireDevice(slot);
+                    foreach (DS4Device target in GyroTargets(slot))
+                    {
+                        target.ResetContinuousGyroCalibration();
+                    }
+
+                    controllersDirty = true;
+                    return null;
+                }
+
                 case "joycon.link":
                 {
                     int index = RequireIndex(request);
@@ -805,6 +824,29 @@ namespace DS4WinWPF.DS4Control.Zima
             {
                 throw new ZimaException("unsupported", "Only wireless controllers can be disconnected.");
             }
+        }
+
+        // The controller at the index, plus the other Joy-Con of a joined pair.
+        private List<DS4Device> GyroTargets(int index)
+        {
+            List<DS4Device> targets = new();
+            DS4Device device = service.DS4Controllers[index];
+            if (device == null || device.IsRemoving) return targets;
+            if (device is DS4Windows.InputDevices.JoyConDevice { ProfileConnection: { } connection } &&
+                LegacyJoyConProfileUiActions.TryResetGyroCalibration(connection, targets.Add))
+            {
+                return targets;
+            }
+
+            targets.Add(device);
+            int partner = device.JointDeviceSlotNumber;
+            if ((uint)partner < (uint)service.DS4Controllers.Length &&
+                service.DS4Controllers[partner] is { } other && !ReferenceEquals(other, device))
+            {
+                targets.Add(other);
+            }
+
+            return targets;
         }
 
         private void Identify(int index, DS4Device device)
@@ -1070,6 +1112,7 @@ namespace DS4WinWPF.DS4Control.Zima
             lastSlots = slots.ToJsonString();
             lastProfiles = profiles.ToJsonString();
             runningDirty = false;
+            Array.Clear(lastGyro);
 
             JsonObject snapshot = new()
             {
@@ -1121,6 +1164,7 @@ namespace DS4WinWPF.DS4Control.Zima
                         controllersDirty = false;
                         nextDiff = now + DiffIntervalMs;
                         PublishChanges(s);
+                        PublishGyroCalibration(s);
                     }
 
                     if (now >= nextLink)
@@ -1225,6 +1269,27 @@ namespace DS4WinWPF.DS4Control.Zima
             {
                 lastProfiles = profilesText;
                 s.Enqueue(s.Events, new JsonObject { ["t"] = "profiles", ["profiles"] = profiles }.ToJsonString());
+            }
+        }
+
+        private void PublishGyroCalibration(Session s)
+        {
+            for (int i = 0; i < ControlService.CURRENT_DS4_CONTROLLER_LIMIT && i < lastGyro.Length; i++)
+            {
+                List<DS4Device> targets = GyroTargets(i);
+                if (targets.Count == 0)
+                {
+                    lastGyro[i] = null;
+                    continue;
+                }
+
+                JsonObject message = ZimaProtocol.BuildGyroCalibration(i,
+                    ZimaProtocol.CombineGyroCalibration(targets.Select(t => t.GyroCalibrationStatus)));
+                string text = message.ToJsonString();
+                // A controller that was never calibrated by hand says nothing.
+                if (text == lastGyro[i] || (lastGyro[i] == null && (string)message["state"] == "idle")) continue;
+                lastGyro[i] = text;
+                s.Enqueue(s.Events, text);
             }
         }
 

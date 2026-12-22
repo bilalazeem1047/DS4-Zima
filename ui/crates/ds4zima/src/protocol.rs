@@ -1,4 +1,4 @@
-//! Message types of the core <-> UI pipe protocol v1.4 (docs/zima/api.md).
+//! Message types of the core <-> UI pipe protocol v1.5 (docs/zima/api.md).
 #![allow(dead_code)]
 //! One JSON object per line, `t` is the type, requests carry `id`.
 use serde::{Deserialize, Serialize};
@@ -365,8 +365,26 @@ pub enum Event {
         kind: GestureKind,
         indices: Vec<u32>,
     },
+    /// A requested gyro calibration (v1.5); `slot` is the controller's index.
+    #[serde(rename = "gyroCalibration")]
+    GyroCalibration {
+        slot: u32,
+        state: GyroState,
+        #[serde(default)]
+        progress: f32,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GyroState {
+    Calibrating,
+    Done,
+    Failed,
+    #[serde(other)]
+    Idle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,6 +447,8 @@ pub enum Req {
     ControllerDisconnect { index: u32 },
     #[serde(rename = "controller.identify")]
     ControllerIdentify { index: u32 },
+    #[serde(rename = "gyro.calibrate")]
+    GyroCalibrate { slot: u32 },
     #[serde(rename = "joycon.link")]
     JoyconLink {
         index: u32,
@@ -692,6 +712,15 @@ mod tests {
             json!({"t":"deviceSupport.set","id":1,"family":"DualSense","enabled":true})
         );
         assert_eq!(req_json(2, Req::DeviceSupportGet), json!({"t":"deviceSupport.get","id":2}));
+    }
+
+    #[test]
+    fn gyro_calibration_messages_match_api() {
+        assert_eq!(req_json(1, Req::GyroCalibrate { slot: 2 }), json!({"t":"gyro.calibrate","id":1,"slot":2}));
+        let e = Event::parse(r#"{"t":"gyroCalibration","slot":2,"state":"calibrating","progress":0.4}"#).unwrap();
+        assert_eq!(e, Event::GyroCalibration { slot: 2, state: GyroState::Calibrating, progress: 0.4 });
+        let e = Event::parse(r#"{"t":"gyroCalibration","slot":0,"state":"failed","progress":0}"#).unwrap();
+        assert!(matches!(e, Event::GyroCalibration { state: GyroState::Failed, .. }));
     }
 
     #[test]

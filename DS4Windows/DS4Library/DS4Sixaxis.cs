@@ -18,7 +18,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 using System;
 using System.Diagnostics;
-using System.Threading;
 
 namespace DS4Windows
 {
@@ -150,52 +149,6 @@ namespace DS4Windows
         AccelXIdx = 3, AccelYIdx = 4, AccelZIdx = 5;
     }
 
-    public class GyroAverageWindow
-    {
-        public int x;
-        public int y;
-        public int z;
-        public double accelMagnitude;
-        public int numSamples;
-        public DateTime start;
-        public DateTime stop;
-
-        public int DurationMs   // property
-        {
-            get
-            {
-                TimeSpan timeDiff = stop - start;
-                return Convert.ToInt32(timeDiff.TotalMilliseconds);
-            }
-        }
-
-        public GyroAverageWindow()
-        {
-            Reset();
-        }
-
-        public void Reset()
-        {
-            x = y = z = numSamples = 0;
-            accelMagnitude = 0.0;
-            start = stop = DateTime.UtcNow;
-        }
-
-        public bool StopIfElapsed(int ms)
-        {
-            DateTime end = DateTime.UtcNow;
-            TimeSpan timeDiff = end - start;
-            bool shouldStop = Convert.ToInt32(timeDiff.TotalMilliseconds) >= ms;
-            if (!shouldStop) stop = end;
-            return shouldStop;
-        }
-        public double GetWeight(int expectedMs)
-        {
-            if (expectedMs == 0) return 0;
-            return Math.Min(1.0, 1.0 * DurationMs / expectedMs);
-        }
-    }
-
     public class DS4SixAxis
     {
         //public event EventHandler<SixAxisEventArgs> SixAccelMoved = null;
@@ -208,36 +161,32 @@ namespace DS4Windows
         };
         private bool calibrationDone = false;
 
-        // for continuous calibration (JoyShockLibrary)
-        const int num_gyro_average_windows = 3;
-        private int gyro_average_window_front_index = 0;
-        const int gyro_average_window_ms = 5000;
-        private GyroAverageWindow[] gyro_average_window = new GyroAverageWindow[num_gyro_average_windows];
-        private int gyro_offset_x = 0;
-        private int gyro_offset_y = 0;
-        private int gyro_offset_z = 0;
-        private double gyro_accel_magnitude = 1.0f;
-        private ulong gyroCalibrationRevision;
-        private Stopwatch gyroAverageTimer = new Stopwatch();
+        // Raw units per deg/s and per g of the Nintendo readers.
+        private const double NintendoGyroUnitsPerDps = 1.0 / 0.070;
+        private const double NintendoAccelUnitsPerG = 4096.0;
+        private readonly GyroBiasCalibrator gyroBias = new();
+        /// <summary>Names the controller in calibration log lines.</summary>
+        internal Func<string> LogName { get; set; }
 
         private readonly DS3PitchRollEstimator ds3PitchRoll = new();
 
-        public long CntCalibrating
-        {
-            get
-            {
-                return gyroAverageTimer.IsRunning ? gyroAverageTimer.ElapsedMilliseconds : 0;
-            }
-        }
+        public long CntCalibrating => gyroBias.ElapsedMilliseconds;
 
-        internal ulong GyroCalibrationRevision => Volatile.Read(ref gyroCalibrationRevision);
+        internal ulong GyroCalibrationRevision => gyroBias.Revision;
+        internal GyroCalibrationState CalibrationState => gyroBias.State;
+        internal double CalibrationProgress => gyroBias.Progress;
 
         public DS4SixAxis()
         {
             sPrev = new SixAxis(0, 0, 0, 0, 0, 0, 0.0);
             now = new SixAxis(0, 0, 0, 0, 0, 0, 0.0);
-            StartContinuousCalibration();
+            gyroBias.Log = LogCalibration;
         }
+
+        private void LogCalibration(string message) =>
+            AppLogger.LogToGui($"{LogName?.Invoke() ?? "Controller"}: {message}", false);
+
+        private static double Seconds => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
         int temInt = 0;
         // DS4-specific policy. DualSense and Nintendo retain their existing calibration paths.
@@ -399,14 +348,10 @@ namespace DS4Windows
                 if (calibrationDone)
                     applyCalibs(ref currentYaw, ref currentPitch, ref currentRoll, ref AccelX, ref AccelY, ref AccelZ);
 
-                if (gyroAverageTimer.IsRunning)
-                {
-                    CalcSensorCamples(ref currentYaw, ref currentPitch, ref currentRoll, ref AccelX, ref AccelY, ref AccelZ);
-                }
-
-                currentYaw -= gyro_offset_x;
-                currentPitch -= gyro_offset_y;
-                currentRoll -= gyro_offset_z;
+                gyroBias.Observe(currentYaw, currentPitch, currentRoll, AccelX, AccelY, AccelZ,
+                    SixAxis.F_GYRO_RES_IN_DEG_SEC, SixAxis.F_ACC_RES_PER_G, Seconds);
+                gyroBias.Correct(ref currentYaw, ref currentPitch, ref currentRoll,
+                    SixAxis.F_GYRO_RES_IN_DEG_SEC);
 
                 SixAxisEventArgs args = null;
                 if (AccelX != 0 || AccelY != 0 || AccelZ != 0)
@@ -448,12 +393,11 @@ namespace DS4Windows
                 if (calibrationDone)
                     applyCalibs(ref currentYaw, ref currentPitch, ref currentRoll, ref AccelX, ref AccelY, ref AccelZ);
 
-                if (gyroAverageTimer.IsRunning)
-                {
-                    CalcSensorCamples(ref currentYaw, ref currentPitch, ref currentRoll, ref AccelX, ref AccelY, ref AccelZ);
-                }
-
-                currentYaw -= gyro_offset_x;
+                gyroBias.Limits = GyroBiasLimits.Ds3;
+                gyroBias.Observe(currentYaw, currentPitch, currentRoll, AccelX, AccelY, AccelZ,
+                    SixAxis.F_GYRO_RES_IN_DEG_SEC, SixAxis.F_ACC_RES_PER_G, Seconds);
+                gyroBias.Correct(ref currentYaw, ref currentPitch, ref currentRoll,
+                    SixAxis.F_GYRO_RES_IN_DEG_SEC);
 
                 if ((uint)device < Global.MAX_DS4_CONTROLLER_COUNT &&
                     Global.UseDs3PitchRollSim[device])
@@ -490,33 +434,10 @@ namespace DS4Windows
         {
             unchecked
             {
-                if (gyroAverageTimer.IsRunning)
-                {
-                    CalcSensorCamples(ref currentYaw, ref currentPitch, ref currentRoll, ref AccelX, ref AccelY, ref AccelZ);
-                }
-
-                currentYaw -= gyro_offset_x;
-                currentPitch -= gyro_offset_y;
-                currentRoll -= gyro_offset_z;
-            }
-        }
-
-        private unsafe void CalcSensorCamples(ref int currentYaw, ref int currentPitch, ref int currentRoll, ref int AccelX, ref int AccelY, ref int AccelZ)
-        {
-            unchecked
-            {
-                double accelMag = Math.Sqrt(AccelX * AccelX + AccelY * AccelY + AccelZ * AccelZ);
-                if (accelMag > 0 || currentYaw != 0 || currentPitch != 0 || currentRoll != 0)
-                    PushSensorSamples(currentYaw, currentPitch, currentRoll, accelMag);
-                if (gyroAverageTimer.ElapsedMilliseconds > 5000L)
-                {
-                    gyroAverageTimer.Stop();
-                    if (AverageGyro(ref gyro_offset_x, ref gyro_offset_y, ref gyro_offset_z, ref gyro_accel_magnitude))
-                        Interlocked.Increment(ref gyroCalibrationRevision);
-#if DEBUG
-                    Console.WriteLine("AverageGyro {0} {1} {2} {3}", gyro_offset_x, gyro_offset_y, gyro_offset_z, gyro_accel_magnitude);
-#endif
-                }
+                gyroBias.Observe(currentYaw, currentPitch, currentRoll, AccelX, AccelY, AccelZ,
+                    NintendoGyroUnitsPerDps, NintendoAccelUnitsPerG, Seconds);
+                gyroBias.Correct(ref currentYaw, ref currentPitch, ref currentRoll,
+                    NintendoGyroUnitsPerDps);
             }
         }
 
@@ -559,90 +480,12 @@ namespace DS4Windows
             subscribers(this, projectedEventArgs);
         }
 
-        public void StartContinuousCalibration()
-        {
-            for (int i = 0; i < gyro_average_window.Length; i++) gyro_average_window[i] = new GyroAverageWindow();
-            gyroAverageTimer.Start();
-        }
+        /// <summary>A new input session: the bias is measured again from zero.</summary>
+        public void ResetContinuousCalibration() => gyroBias.Reset();
 
-        public void StopContinuousCalibration()
-        {
-            gyroAverageTimer.Stop();
-            gyroAverageTimer.Reset();
-            for (int i = 0; i < gyro_average_window.Length; i++) gyro_average_window[i].Reset();
-        }
+        public void StopContinuousCalibration() => gyroBias.Abort();
 
-        public void ResetContinuousCalibration()
-        {
-            // Potential race condition with CalcSensorCamples() since this method is called after checking gyroAverageTimer.IsRunning == true
-            StopContinuousCalibration();
-            StartContinuousCalibration();
-        }
-
-        public unsafe void PushSensorSamples(int x, int y, int z, double accelMagnitude)
-        {
-            // push samples
-            GyroAverageWindow windowPointer = gyro_average_window[gyro_average_window_front_index];
-
-            if (windowPointer.StopIfElapsed(gyro_average_window_ms))
-            {
-                Console.WriteLine("GyroAvg[{0}], numSamples: {1}", gyro_average_window_front_index,
-                    windowPointer.numSamples);
-
-                // next
-                gyro_average_window_front_index = (gyro_average_window_front_index + num_gyro_average_windows - 1) % num_gyro_average_windows;
-                windowPointer = gyro_average_window[gyro_average_window_front_index];
-                windowPointer.Reset();
-            }
-            // accumulate
-            windowPointer.numSamples++;
-            windowPointer.x += x;
-            windowPointer.y += y;
-            windowPointer.z += z;
-            windowPointer.accelMagnitude += accelMagnitude;
-        }
-
-        private bool AverageGyro(ref int x, ref int y, ref int z, ref double accelMagnitude)
-        {
-            double weight = 0.0;
-            double totalX = 0.0;
-            double totalY = 0.0;
-            double totalZ = 0.0;
-            double totalAccelMagnitude = 0.0;
-
-            int wantedMs = 5000;
-            for (int i = 0; i < num_gyro_average_windows && wantedMs > 0; i++)
-            {
-                int cycledIndex = (i + gyro_average_window_front_index) % num_gyro_average_windows;
-                GyroAverageWindow windowPointer = gyro_average_window[cycledIndex];
-                if (windowPointer.numSamples == 0 || windowPointer.DurationMs == 0) continue;
-
-                double thisWeight;
-                double fNumSamples = windowPointer.numSamples;
-                if (wantedMs < windowPointer.DurationMs)
-                {
-                    thisWeight = (float)wantedMs / windowPointer.DurationMs;
-                    wantedMs = 0;
-                }
-                else
-                {
-                    thisWeight = windowPointer.GetWeight(gyro_average_window_ms);
-                    wantedMs -= windowPointer.DurationMs;
-                }
-
-                totalX += (windowPointer.x / fNumSamples) * thisWeight;
-                totalY += (windowPointer.y / fNumSamples) * thisWeight;
-                totalZ += (windowPointer.z / fNumSamples) * thisWeight;
-                totalAccelMagnitude += (windowPointer.accelMagnitude / fNumSamples) * thisWeight;
-                weight += thisWeight;
-            }
-
-            if (weight <= 0.0) return false;
-            x = (int)(totalX / weight);
-            y = (int)(totalY / weight);
-            z = (int)(totalZ / weight);
-            accelMagnitude = totalAccelMagnitude / weight;
-            return true;
-        }
+        /// <summary>The user asked: measure the bias again from a still sample.</summary>
+        internal void BeginManualCalibration() => gyroBias.BeginManual();
     }
 }

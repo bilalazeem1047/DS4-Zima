@@ -3,7 +3,7 @@ use super::live_pad::live_pad;
 use crate::app::App;
 use crate::joycon::{can_drop, hold_label, show_tip, Fx};
 use crate::model::CardGroup;
-use crate::protocol::{family_label, Conn, Controller, Hold, Req};
+use crate::protocol::{family_label, Conn, Controller, GyroState, Hold, Kind, Req};
 use eframe::egui::{self, vec2, Align, Align2, Color32, FontId, Id, Layout, Order, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
 use zima_ui::{theme::*, *};
 
@@ -15,14 +15,19 @@ const STACK_BELOW: f32 = 900.0;
 /// Narrowest details column beside the live drawing.
 const COLUMN_MIN: f32 = 260.0;
 const COLUMN_GAP: f32 = 16.0;
-/// Room for the two round buttons at the end of the name row.
-const ACTIONS_W: f32 = 80.0;
+/// Room for one round button at the end of the name row, with its gap.
+const ACTION_W: f32 = 40.0;
 const NAME_GAP: f32 = 8.0;
 const PROFILE_W: f32 = 184.0;
 /// What a card adds around its content (margins and edge).
 const CARD_CHROME: f32 = 34.0;
 /// Shortest room offered to the live drawing, however low the window is.
 const PAD_MIN_H: f32 = 240.0;
+
+/// Whether this kind of controller has a gyro the core can calibrate.
+fn has_motion(kind: Kind) -> bool {
+    !matches!(kind, Kind::GameCube | Kind::GenericHid | Kind::Other)
+}
 
 /// The width of the details column when the card's content is `width` wide,
 /// or `None` when the card is too narrow for two columns.
@@ -281,7 +286,7 @@ impl App {
         let width = ui.available_width();
         let title = if g.is_pair() && g.other.is_some() { "Joy-Con pair".to_owned() } else { c.name.clone() };
         // identify and disconnect end the name row, or go above it when it is full
-        let inline = self.name_row_width(ui, &title, &c, g.other.as_ref(), o.index) + ACTIONS_W <= width;
+        let inline = self.name_row_width(ui, &title, &c, g.other.as_ref(), o.index) + ACTION_W * if has_motion(c.kind) { 3.0 } else { 2.0 } <= width;
         if !frozen && !inline {
             ui.allocate_ui_with_layout(vec2(width, 32.0), Layout::right_to_left(Align::Center), |ui| self.card_actions(ui, g));
         }
@@ -331,6 +336,9 @@ impl App {
             }
             ui.label(output);
         });
+        if !frozen {
+            self.calibration_row(ui, o.index);
+        }
         if !frozen && c.joy_con.is_some() {
             ui.horizontal_wrapped(|ui| self.link_controls(ui, g));
         }
@@ -427,7 +435,23 @@ impl App {
         }
     }
 
-    /// Identify and disconnect (laid out right to left).
+    /// What a requested gyro calibration is doing, if anything needs saying.
+    fn calibration_row(&self, ui: &mut Ui, index: u32) {
+        match self.model.gyro.get(&index) {
+            Some(&(GyroState::Calibrating, progress)) => {
+                ui.horizontal(|ui| {
+                    progress_ring(ui, progress, "Recalibrating the gyro");
+                    ui.label(secondary("Keep still"));
+                });
+            }
+            Some(&(GyroState::Failed, _)) => {
+                ui.label(RichText::new("Moved: try again").size(TEXT_BODY).color(WARN));
+            }
+            _ => {}
+        }
+    }
+
+    /// Identify, disconnect and recalibrate (laid out right to left).
     fn card_actions(&mut self, ui: &mut Ui, g: &CardGroup) {
         let c = &g.main;
         if icon_button(ui, Icon::Power, "Disconnect").clicked() {
@@ -441,6 +465,10 @@ impl App {
             if let Some(r) = &g.other {
                 self.send(Req::ControllerIdentify { index: r.index });
             }
+        }
+        // the core calibrates both halves of a pair from its owner
+        if has_motion(c.kind) && icon_button(ui, Icon::Target, "Recalibrate gyro: lay the controller flat").clicked() {
+            self.send(Req::GyroCalibrate { slot: g.owner().index });
         }
     }
 

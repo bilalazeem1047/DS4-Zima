@@ -784,8 +784,12 @@ namespace DS4Windows
             }
         }
 
+        /// <summary>Recalibrates from a fresh still sample (keeps the old bias on failure).</summary>
         public virtual void ResetContinuousGyroCalibration() =>
-            sixAxis.ResetContinuousCalibration();
+            sixAxis.BeginManualCalibration();
+
+        internal virtual (GyroCalibrationState State, double Progress) GyroCalibrationStatus =>
+            (sixAxis.CalibrationState, sixAxis.CalibrationProgress);
 
         public static ConnectionType HidConnectionType(HidDevice hidDevice)
         {
@@ -916,7 +920,7 @@ namespace DS4Windows
             runCalib = (this.featureSet & VidPidFeatureSet.NoGyroCalib) == 0;
 
             touchpad = new DS4Touchpad();
-            sixAxis = new DS4SixAxis();
+            sixAxis = new DS4SixAxis { LogName = () => $"{DisplayName} {MacAddress}" };
         }
 
         /// <summary>
@@ -956,7 +960,7 @@ namespace DS4Windows
             exclusiveStatus = ExclusiveStatus.Shared;
             gyroMouseSensSettings = new GyroMouseSens();
             touchpad = new DS4Touchpad();
-            sixAxis = new DS4SixAxis();
+            sixAxis = new DS4SixAxis { LogName = () => $"{DisplayName} {MacAddress}" };
         }
 
         public virtual void PostInit()

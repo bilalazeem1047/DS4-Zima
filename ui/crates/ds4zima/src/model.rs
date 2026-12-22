@@ -28,6 +28,8 @@ pub struct Model {
     pub log_rev: u64,
     pub links: HashMap<u32, Link>,
     pub inputs: HashMap<u32, Input>,
+    /// Requested gyro calibrations: state and progress (0..1) by controller.
+    pub gyro: HashMap<u32, (GyroState, f32)>,
 }
 
 /// What one card on the Controllers page shows: a controller, plus the
@@ -73,6 +75,7 @@ impl Default for Model {
             log_rev: 0,
             links: HashMap::new(),
             inputs: HashMap::new(),
+            gyro: HashMap::new(),
         }
     }
 }
@@ -81,6 +84,7 @@ impl Model {
     pub fn set_state(&mut self, s: ConnState) {
         if !matches!(s, ConnState::Connected { .. }) {
             self.inputs.clear();
+            self.gyro.clear();
         }
         self.conn = s;
     }
@@ -102,6 +106,8 @@ impl Model {
                 self.settings = settings.clone();
                 self.running = *running;
                 self.have_snapshot = true;
+                // the core sends the calibrations again after a snapshot
+                self.gyro.clear();
             }
             Event::Controllers { controllers, blocked } => {
                 self.blocked = blocked.clone();
@@ -109,6 +115,7 @@ impl Model {
                 let alive: Vec<u32> = controllers.iter().map(|c| c.index).collect();
                 self.links.retain(|i, _| alive.contains(i));
                 self.inputs.retain(|i, _| alive.contains(i));
+                self.gyro.retain(|i, _| alive.contains(i));
             }
             Event::DeviceSupport { families } => self.support = families.clone(),
             Event::Slots { slots } => self.slots = slots.clone(),
@@ -120,6 +127,9 @@ impl Model {
             Event::Logbatch { lines } => {
                 self.log = lines.clone();
                 self.trim_log();
+            }
+            Event::GyroCalibration { slot, state, progress } => {
+                self.gyro.insert(*slot, (*state, *progress));
             }
             Event::Link { index, latency_ms, drops_last_hour } => {
                 self.links.insert(*index, Link { latency_ms: *latency_ms, drops_last_hour: *drops_last_hour });

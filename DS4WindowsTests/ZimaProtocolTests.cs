@@ -212,5 +212,16 @@ namespace DS4WindowsTests
             Assert.AreEqual(1, ZimaProtocol.ProtocolVersion);
             Assert.AreEqual("ds4zima-v1", ZimaProtocol.PipeName);
         }
+
+        [TestMethod]
+        public void GyroCalibrationEventCombinesBothHalves()
+        {
+            var combined = ZimaProtocol.CombineGyroCalibration(
+                [(GyroCalibrationState.Done, 1), (GyroCalibrationState.Calibrating, 0.4)]);
+            Assert.AreEqual("{\"t\":\"gyroCalibration\",\"slot\":2,\"state\":\"calibrating\",\"progress\":0.4}",
+                ZimaProtocol.BuildGyroCalibration(2, combined).ToJsonString());
+            Assert.AreEqual(GyroCalibrationState.Failed, ZimaProtocol.CombineGyroCalibration(
+                [(GyroCalibrationState.Done, 1), (GyroCalibrationState.Failed, 0)]).State);
+        }
     }
 }

@@ -22,6 +22,10 @@ pub struct MockCore {
     pub running: bool,
     pub auto_rules: Vec<AutoRule>,
     pub subscribed: BTreeSet<u32>,
+    /// Gyro calibrations under way, with the seconds each has run.
+    calibrating: Vec<(u32, f32)>,
+    /// Every gyro calibration fails as moved (`DS4ZIMA_MOCK_MOVED=1`).
+    moved: bool,
     /// Pads lie flat (`DS4ZIMA_MOCK_STILL=1`), for screenshots and clicking.
     still: bool,
     t: f32,
@@ -119,6 +123,8 @@ impl MockCore {
             running: true,
             auto_rules: sample_rules(),
             subscribed: BTreeSet::new(),
+            calibrating: vec![],
+            moved: std::env::var_os("DS4ZIMA_MOCK_MOVED").is_some(),
             still: std::env::var_os("DS4ZIMA_MOCK_STILL").is_some(),
             t: 0.0,
             since_link: 0.0,
@@ -421,6 +427,16 @@ impl MockCore {
                     out.push(Self::err(id, "nocontroller", "no such controller"));
                 }
             }
+            Req::GyroCalibrate { slot } => {
+                if self.controllers.iter().any(|c| c.index == *slot) {
+                    self.calibrating.retain(|(i, _)| i != slot);
+                    self.calibrating.push((*slot, 0.0));
+                    out.push(Self::ok(id, json!({})));
+                    out.push(Event::GyroCalibration { slot: *slot, state: GyroState::Calibrating, progress: 0.0 });
+                } else {
+                    out.push(Self::err(id, "notfound", "no such controller"));
+                }
+            }
             Req::JoyconLink { index, partner } => {
                 let mine = self.controllers.iter().find(|c| c.index == *index).and_then(|c| c.joy_con.as_ref()).cloned();
                 let Some(mine) = mine else {
@@ -523,6 +539,22 @@ impl MockCore {
         if !self.running {
             return out;
         }
+        // 1 s to let go and 5 s of samples, as in the core
+        let moved = self.moved;
+        self.calibrating.retain_mut(|(slot, run)| {
+            let before = (*run * 4.0) as u32;
+            *run += dt;
+            let (state, progress) = match *run {
+                r if moved && r >= 2.0 => (GyroState::Failed, 0.0),
+                r if r >= 6.0 => (GyroState::Done, 1.0),
+                r => (GyroState::Calibrating, r / 6.0),
+            };
+            let running = state == GyroState::Calibrating;
+            if !running || (*run * 4.0) as u32 != before {
+                out.push(Event::GyroCalibration { slot: *slot, state, progress });
+            }
+            running
+        });
         for &i in &self.subscribed {
             let mut input = fake_input(i, self.t);
             if self.still {
@@ -786,6 +818,26 @@ mod tests {
         assert!(is_err(&m.handle(8, &Req::ProfileDelete { name: "Default".into() })[0], 8));
         let put = m.handle(9, &Req::ProfilePut { name: "Imported".into(), xml: "<x/>".into() });
         assert!(is_ok(&put[0], 9) && m.has_profile("Imported"));
+    }
+
+    #[test]
+    fn gyro_calibration_runs_to_done_or_moved() {
+        for (moved, end) in [(false, GyroState::Done), (true, GyroState::Failed)] {
+            let mut m = MockCore::new();
+            m.moved = moved;
+            let ev = m.handle(1, &Req::GyroCalibrate { slot: 0 });
+            assert!(is_ok(&ev[0], 1));
+            assert!(matches!(ev[1], Event::GyroCalibration { slot: 0, state: GyroState::Calibrating, .. }));
+            let states: Vec<GyroState> = (0..70)
+                .flat_map(|_| m.tick(0.1))
+                .filter_map(|e| match e {
+                    Event::GyroCalibration { state, .. } => Some(state),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(states.last(), Some(&end));
+        }
+        assert!(is_err(&MockCore::new().handle(2, &Req::GyroCalibrate { slot: 99 })[0], 2));
     }
 
     #[test]

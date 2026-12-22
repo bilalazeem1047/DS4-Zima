@@ -246,3 +246,24 @@ Requests:
 `profile.rename` renames the profile in the rules too; `profile.delete` sets
 those entries to `""`. Whether leaving a matched program goes back to the
 controller's own profile is the setting `autoProfileRevertDefaultProfile`.
+
+## v1.5: gyro calibration
+
+The handshake `proto` stays 1. A core older than v1.5 answers the request with
+`err` code `unknown`.
+
+The core keeps each controller's gyro bias up to date by itself: whenever the
+controller has been still for 1.5 s, the bias moves towards the measured rate.
+This needs no message.
+
+- `gyro.calibrate` `{"slot":0}` -> `ok`. `slot` is the controller's `index`
+  (not an output slot). Measures the bias afresh: 1 s to let go of the
+  controller, then a 5 s still sample. A joined Joy-Con pair calibrates both
+  halves. Errors: `badindex`, `notfound`.
+- Event `gyroCalibration`
+  `{"t":"gyroCalibration","slot":0,"state":"calibrating","progress":0.4}`.
+  `state` is `idle`, `calibrating`, `done` or `failed` (the controller moved;
+  the old bias stays). `progress` is 0..1. Sent when it changes (max 4/s), and
+  again to a new client for any controller not `idle`. A later automatic
+  calibration turns `failed` into `idle`. Switch 2 controllers use their own
+  calibrator, which reports `failed` after 15 s without a still sample.

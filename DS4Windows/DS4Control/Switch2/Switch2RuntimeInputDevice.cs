@@ -407,10 +407,43 @@ public sealed partial class Switch2RuntimeInputDevice : DS4Device
         }
     }
 
+    // Switch 2 has its own per-IMU calibrator; this follows a requested run.
+    private const double ManualCalibrationTimeoutSeconds = 15.0;
+    private (ulong Primary, ulong Secondary) manualCalibrationBaseline;
+    private long manualCalibrationStarted;
+
+    internal override (GyroCalibrationState State, double Progress) GyroCalibrationStatus
+    {
+        get
+        {
+            (ulong Primary, ulong Secondary) baseline;
+            long started;
+            lock (publicationGate)
+            {
+                baseline = manualCalibrationBaseline;
+                started = manualCalibrationStarted;
+            }
+
+            if (started == 0) return (GyroCalibrationState.Idle, 0);
+            var current = GyroCalibrationRevisions;
+            if (current.Primary != baseline.Primary && current.Secondary != baseline.Secondary)
+                return (GyroCalibrationState.Done, 1);
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds >
+                ManualCalibrationTimeoutSeconds)
+                return (GyroCalibrationState.Failed, 0);
+            return (GyroCalibrationState.Calibrating, Math.Min(1.0,
+                ContinuousGyroCalibrationElapsedMilliseconds /
+                (Switch2StationaryGyroCalibration.RequiredStableSeconds * 1000.0)));
+        }
+    }
+
     public override void ResetContinuousGyroCalibration()
     {
+        var revisions = GyroCalibrationRevisions;
         lock (publicationGate)
         {
+            manualCalibrationBaseline = revisions;
+            manualCalibrationStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             if (FullControllerModel != Switch2ControllerModel.Unknown)
             {
                 proMotionProjection.RestartGyroCalibration();

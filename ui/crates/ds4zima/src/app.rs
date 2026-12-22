@@ -1016,6 +1016,22 @@ mod tests {
     }
 
     #[test]
+    fn a_gyro_calibration_shows_keep_still_and_a_failed_one_says_moved() {
+        use crate::protocol::GyroState;
+        let mut w = Win::new("ds4zima-gyro");
+        let (cmd_tx, _cmd_rx) = channel();
+        let (ev_tx, ev_rx) = channel();
+        w.app.core = Core::from_parts(cmd_tx, ev_rx);
+        for (state, keep, again) in [(GyroState::Calibrating, 1, 0), (GyroState::Failed, 0, 1), (GyroState::Done, 0, 0)] {
+            ev_tx.send(CoreEvent::Msg(Event::GyroCalibration { slot: 0, state, progress: 0.5 })).unwrap();
+            w.frame(vec![]);
+            w.frame(vec![]);
+            assert_eq!((w.count("Keep still"), w.count("Moved: try again")), (keep, again), "{state:?}");
+            w.fits();
+        }
+    }
+
+    #[test]
     fn link_with_several_candidates_opens_the_picker() {
         let mut w = Win::new("ds4zima-joy-3");
         w.click("Unlink"); // now two left and two right Joy-Cons are free

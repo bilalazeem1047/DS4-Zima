@@ -232,6 +232,19 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A small ring that fills clockwise from the top as `done` goes 0..1.
+pub fn progress_ring(ui: &mut Ui, done: f32, label: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 24.0), Sense::hover());
+    let top = -std::f32::consts::FRAC_PI_2;
+    ui.painter().circle_stroke(rect.center(), 8.0, Stroke::new(2.0, white(BUTTON_HOT_ALPHA)));
+    if done > 0.0 {
+        let end = top + std::f32::consts::TAU * done.min(1.0);
+        ui.painter().add(egui::Shape::line(arc(rect.center(), 8.0, top, end), Stroke::new(2.0, accent_of(ui))));
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label));
+    resp.on_hover_text(label)
+}
+
 /// An icon that only tells something; `label` is its hover text.
 pub fn icon_mark(ui: &mut Ui, icon: Icon, label: &str, colour: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 24.0), Sense::hover());
@@ -527,6 +540,7 @@ pub enum Icon {
     Vibrate,
     Power,
     Bolt,
+    Target,
 }
 
 fn arc(c: egui::Pos2, r: f32, from: f32, to: f32) -> Vec<egui::Pos2> {
@@ -601,6 +615,13 @@ pub fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, colour: Color32)
         Icon::Bolt => {
             let pts = [(1.5, -7.0), (-3.5, 1.0), (0.0, 1.0), (-1.5, 7.0), (3.5, -1.0), (0.0, -1.0)];
             p.add(egui::Shape::closed_line(pts.iter().map(|&(x, y)| c + vec2(x, y)).collect(), s));
+        }
+        Icon::Target => {
+            p.circle_stroke(c, 5.5, s);
+            p.circle_filled(c, 1.8, colour);
+            for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+                line(d * 5.5, d * 8.5);
+            }
         }
         Icon::Sliders => {
             for (y, x) in [(-5.0, -2.0), (0.0, 3.0), (5.0, -3.0)] {

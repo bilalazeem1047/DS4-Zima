@@ -175,6 +175,32 @@ namespace DS4WinWPF.DS4Control.Zima
         }
 
         /// <summary>
+        /// One state for the halves of a controller: still calibrating while
+        /// any half is, failed if any failed, done when the rest are done.
+        /// </summary>
+        internal static (GyroCalibrationState State, double Progress) CombineGyroCalibration(
+            IEnumerable<(GyroCalibrationState State, double Progress)> halves)
+        {
+            var all = halves.ToList();
+            var running = all.Where(h => h.State == GyroCalibrationState.Calibrating).ToList();
+            if (running.Count > 0) return (GyroCalibrationState.Calibrating, running.Min(h => h.Progress));
+            if (all.Any(h => h.State == GyroCalibrationState.Failed)) return (GyroCalibrationState.Failed, 0);
+            return all.Count > 0 && all.All(h => h.State == GyroCalibrationState.Done)
+                ? (GyroCalibrationState.Done, 1)
+                : (GyroCalibrationState.Idle, 0);
+        }
+
+        /// <summary>The <c>gyroCalibration</c> event (v1.5).</summary>
+        internal static JsonObject BuildGyroCalibration(int index,
+            (GyroCalibrationState State, double Progress) status) => new()
+        {
+            ["t"] = "gyroCalibration",
+            ["slot"] = index,
+            ["state"] = status.State.ToString().ToLowerInvariant(),
+            ["progress"] = Math.Round(status.Progress, 2),
+        };
+
+        /// <summary>
         /// Packs button state in the documented bit order (bit 0 first):
         /// Cross, Circle, Square, Triangle, L1, R1, L3, R3, Share, Options, PS,
         /// Touch, DUp, DDown, DLeft, DRight, Mute, Capture, SL, SR.
