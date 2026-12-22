@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json.Nodes;
 using DS4Windows;
 using DS4Windows.InputDevices;
@@ -15,6 +17,84 @@ namespace DS4WinWPF.DS4Control.Zima
     {
         internal const int ProtocolVersion = 1;
         internal const string PipeName = "ds4zima-v1";
+
+        /// <summary>Parses <c>#RRGGBB</c>.</summary>
+        internal static bool TryParseColor(string text, out DS4Color color)
+        {
+            color = new DS4Color();
+            if (text == null || text.Length != 7 || text[0] != '#' ||
+                !uint.TryParse(text.AsSpan(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint rgb))
+            {
+                return false;
+            }
+
+            color = new DS4Color((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+            return true;
+        }
+
+        /// <summary>One auto-profile rule in its protocol shape (v1.4).</summary>
+        internal static JsonObject BuildAutoRule(AutoProfileEntity rule)
+        {
+            JsonArray profiles = new();
+            foreach (string name in rule.ProfileNames)
+            {
+                profiles.Add(name == AutoProfileEntity.NONE_STRING ? string.Empty : name);
+            }
+
+            return new JsonObject
+            {
+                ["path"] = rule.Path,
+                ["title"] = rule.Title,
+                ["device"] = rule.DeviceOption.ToString(),
+                ["enabled"] = rule.Enabled,
+                ["applyToAll"] = rule.ApplyToAllControllers,
+                ["profiles"] = profiles,
+                ["turnOff"] = rule.Turnoff,
+            };
+        }
+
+        /// <summary>
+        /// Reads the <c>rules</c> of <c>autoProfile.set</c>. Null when any rule is
+        /// malformed or matches nothing (neither a path nor a title).
+        /// </summary>
+        internal static List<AutoProfileEntity> ParseAutoRules(JsonNode node)
+        {
+            if (node is not JsonArray array) return null;
+
+            static string Text(JsonNode n) =>
+                n is JsonValue v && v.TryGetValue(out string s) ? s : string.Empty;
+            static bool Flag(JsonNode n, bool missing) =>
+                n is JsonValue v && v.TryGetValue(out bool b) ? b : missing;
+
+            List<AutoProfileEntity> rules = new();
+            foreach (JsonNode item in array)
+            {
+                if (item is not JsonObject obj) return null;
+                string path = Text(obj["path"]).Trim();
+                string title = Text(obj["title"]).Trim();
+                string device = Text(obj["device"]);
+                if (path.Length == 0 && title.Length == 0) return null;
+
+                AutoProfileDeviceOption option = AutoProfileDeviceOption.Any;
+                if (device.Length > 0 &&
+                    (!Enum.TryParse(device, out option) || !Enum.IsDefined(option)))
+                {
+                    return null;
+                }
+
+                string[] names = (obj["profiles"] as JsonArray)?.Select(Text).ToArray() ?? Array.Empty<string>();
+                rules.Add(new AutoProfileEntity(path, title)
+                {
+                    DeviceOption = option,
+                    Enabled = Flag(obj["enabled"], true),
+                    ApplyToAllControllers = Flag(obj["applyToAll"], false),
+                    ProfileNames = names,
+                    Turnoff = Flag(obj["turnOff"], false),
+                });
+            }
+
+            return rules;
+        }
 
         /// <summary>Core version reported in the handshake, e.g. 5.0.102-zima.1.</summary>
         internal static string CoreVersion()

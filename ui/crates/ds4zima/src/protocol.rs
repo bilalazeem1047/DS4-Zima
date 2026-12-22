@@ -1,4 +1,4 @@
-//! Message types of the core <-> UI pipe protocol v1.3 (docs/zima/api.md).
+//! Message types of the core <-> UI pipe protocol v1.4 (docs/zima/api.md).
 #![allow(dead_code)]
 //! One JSON object per line, `t` is the type, requests carry `id`.
 use serde::{Deserialize, Serialize};
@@ -224,6 +224,46 @@ pub struct LogLine {
     pub msg: String,
 }
 
+/// Controllers an auto-profile rule can name (v1.4).
+pub const AUTO_SLOTS: usize = 8;
+
+/// One auto-profile rule (v1.4).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoRule {
+    /// Full program path, or a part of it with `^`, `*` or `$`. Empty for any.
+    pub path: String,
+    /// Window title, the same way. Empty for any.
+    pub title: String,
+    /// `Any`, `DualSense`, `DS4`, `DS3`, `SwitchPro` or `JoyCons`.
+    pub device: String,
+    pub enabled: bool,
+    pub apply_to_all: bool,
+    /// Profile per controller 1..8; empty leaves it as it is.
+    pub profiles: Vec<String>,
+    pub turn_off: bool,
+}
+
+impl Default for AutoRule {
+    fn default() -> Self {
+        AutoRule {
+            path: String::new(),
+            title: String::new(),
+            device: "Any".into(),
+            enabled: true,
+            apply_to_all: false,
+            profiles: vec![String::new(); AUTO_SLOTS],
+            turn_off: false,
+        }
+    }
+}
+
+impl AutoRule {
+    pub fn new() -> AutoRule {
+        AutoRule::default()
+    }
+}
+
 /// Bit positions of `buttons`, bit 0 upward.
 pub const BUTTON_NAMES: [&str; 20] = [
     "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L3", "R3", "Share", "Options", "PS", "Touch", "DUp",
@@ -403,6 +443,12 @@ pub enum Req {
     DeviceSupportGet,
     #[serde(rename = "deviceSupport.set")]
     DeviceSupportSet { family: String, enabled: bool },
+    #[serde(rename = "lightbar.set")]
+    LightbarSet { profile: String, color: String },
+    #[serde(rename = "autoProfile.get")]
+    AutoProfileGet,
+    #[serde(rename = "autoProfile.set")]
+    AutoProfileSet { rules: Vec<AutoRule> },
     #[serde(rename = "log.export")]
     LogExport { path: String },
     #[serde(rename = "ping")]

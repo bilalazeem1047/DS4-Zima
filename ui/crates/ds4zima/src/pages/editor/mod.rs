@@ -6,7 +6,7 @@ mod curve;
 mod diagram;
 mod mapping;
 mod sections;
-mod widgets;
+pub(crate) mod widgets;
 
 use crate::app::{App, Page, Pending};
 use crate::profile_xml::{OutputKind, ProfileDoc};

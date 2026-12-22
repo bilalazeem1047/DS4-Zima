@@ -144,8 +144,8 @@ fn leaving_with_unsaved_changes_asks_first() {
     // the clean case
     let mut clean = Rig::new("ds4zima-editor-leave-clean");
     clean.open("Racing");
-    clean.app.request_page(Page::Log);
-    assert_eq!(clean.app.page, Page::Log);
+    clean.app.request_page(Page::Slots);
+    assert_eq!(clean.app.page, Page::Slots);
 
     // the dirty case: the first request is held, the modal draws, discard goes through
     r.ed().doc.set_i("RumbleBoost", 10);
@@ -168,10 +168,10 @@ fn save_and_leave_goes_after_the_core_answers() {
     let mut r = Rig::new("ds4zima-editor-saveleave");
     r.open("Default");
     r.ed().doc.set_i("RumbleBoost", 90);
-    r.app.request_page(Page::Log);
+    r.app.request_page(Page::Slots);
     r.app.apply_editor_action(Action::SaveAndLeave, "Default");
     assert_eq!(r.app.page, Page::ProfileEdit("Default".into()), "not yet");
-    r.until(|a| a.page == Page::Log);
+    r.until(|a| a.page == Page::Slots);
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn live_input_is_subscribed_on_the_stick_section_for_the_profiles_controller() {
     r.draw(3);
     assert!(r.app.subscribed.contains(&3));
     // leaving the editor lets go
-    r.app.page = Page::Log;
+    r.app.page = Page::Slots;
     r.draw(2);
     assert!(r.app.subscribed.is_empty());
 }

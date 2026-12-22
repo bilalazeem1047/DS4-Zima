@@ -16,17 +16,15 @@ pub enum Page {
     ProfileEdit(String),
     Slots,
     Auto,
-    Log,
     Settings,
 }
 
 impl Page {
-    const NAV: [(Page, Icon, &'static str); 6] = [
+    const NAV: [(Page, Icon, &'static str); 5] = [
         (Page::Controllers, Icon::Controller, "Controllers"),
         (Page::Profiles, Icon::Profile, "Profiles"),
         (Page::Slots, Icon::Plug, "Output slots"),
         (Page::Auto, Icon::Auto, "Auto profiles"),
-        (Page::Log, Icon::Log, "Log"),
         (Page::Settings, Icon::Sliders, "Settings"),
     ];
 
@@ -48,6 +46,10 @@ pub enum Pending {
     EditorPut(String, crate::profile_xml::ProfileDoc),
     /// A Joy-Con change made on screen at once; the controllers as they were, to restore on an error.
     Joycon { backup: Vec<Controller>, index: u32 },
+    /// `profile.get` for the lightbar picker.
+    LightGet(String),
+    /// The auto-profile rules.
+    Auto,
 }
 
 /// A passing message, with an optional Undo.
@@ -66,6 +68,7 @@ pub enum UiMsg {
     ImportPicked(PathBuf),
     ExportPicked(String, PathBuf),
     LogExportPicked(PathBuf),
+    ProgramPicked(String),
 }
 
 pub enum Modal {
@@ -96,12 +99,19 @@ pub struct App {
     pub joy: JoyUi,
     pub log_filter: String,
     pub log_cache: (u64, String, Vec<usize>),
-    status_h: f32,
+    /// The Log section at the bottom of Settings.
+    pub log_open: bool,
+    /// Scroll Settings to the log on the next frames (`--page=log`).
+    pub log_reveal: u8,
+    pub auto: crate::pages::auto::AutoState,
+    pub light: Option<crate::pages::light::LightPick>,
     pub(crate) shell: crate::shell::Shell,
     /// The notification-area icon; removed when dropped.
     #[cfg(windows)]
     tray: Option<tray_icon::TrayIcon>,
 }
+
+const SIDEBAR_W: f32 = 64.0;
 
 pub fn current_accent(pick: Option<Color32>) -> Color32 {
     pick.or_else(accent::windows).unwrap_or(accent::FALLBACK)
@@ -130,8 +140,7 @@ impl App {
             Some("profiles") => Page::Profiles,
             Some("slots") => Page::Slots,
             Some("auto") => Page::Auto,
-            Some("log") => Page::Log,
-            Some("settings") => Page::Settings,
+            Some("log" | "settings") => Page::Settings,
             _ => Page::Controllers,
         };
         let joy = JoyUi::new(&data_dir);
@@ -156,7 +165,10 @@ impl App {
             joy,
             log_filter: String::new(),
             log_cache: (u64::MAX, String::new(), vec![]),
-            status_h: 88.0,
+            log_open: start_page == Some("log"),
+            log_reveal: if start_page == Some("log") { 3 } else { 0 },
+            auto: Default::default(),
+            light: None,
             shell,
             #[cfg(windows)]
             tray: None,
@@ -310,6 +322,15 @@ impl App {
                             None => self.editor_failed(&name, "The core sent no profile data", false),
                         },
                         Some(Pending::EditorPut(name, doc)) => self.editor_saved(ctx, &name, doc),
+                        Some(Pending::LightGet(name)) => {
+                            if let (Some(pick), Some(xml)) = (self.light.as_mut().filter(|p| p.profile == name), rest.get("xml").and_then(|x| x.as_str())) {
+                                pick.loaded(xml);
+                            }
+                        }
+                        Some(Pending::Auto) => match rest.get("rules").cloned().and_then(|r| serde_json::from_value(r).ok()) {
+                            Some(rules) => self.auto.rules = Some(rules),
+                            None => self.auto.error = Some("The core sent no rules.".into()),
+                        },
                         Some(Pending::Joycon { .. }) | None => {}
                     }
                 }
@@ -327,6 +348,9 @@ impl App {
                         }
                         Some(Pending::EditorGet(name)) => self.editor_failed(&name, &msg, false),
                         Some(Pending::EditorPut(name, _)) => self.editor_failed(&name, &msg, true),
+                        // a failed save: show what the core really has
+                        Some(Pending::Auto) if self.auto.rules.is_some() => self.auto.requested = false,
+                        Some(Pending::Auto) => self.auto.error = Some(msg.clone()),
                         _ => {}
                     }
                     self.say(ctx, msg, true);
@@ -362,6 +386,11 @@ impl App {
                 let id = self.send(Req::ProfileGet { name });
                 self.pending.insert(id, Pending::ExportTo(path));
             }
+            UiMsg::ProgramPicked(path) => {
+                if let Some((_, rule)) = self.auto.edit.as_mut() {
+                    rule.path = path;
+                }
+            }
             UiMsg::LogExportPicked(path) => {
                 self.send(Req::LogExport { path: path.to_string_lossy().into_owned() });
                 self.say(ctx, "Log exported", false);
@@ -394,19 +423,13 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut Ui) {
         let panel = egui::Panel::left("nav")
-            .exact_size(220.0)
+            .exact_size(SIDEBAR_W)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::new().fill(CHROME).inner_margin(Margin::symmetric(12, 16)))
             .show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(8.0);
-                        ui.label(RichText::new("DS4 Zima").size(TEXT_LABEL).color(text_second()));
-                    });
-                    ui.add_space(16.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     for (page, icon, label) in Page::NAV {
                         let selected = self.page.nav_home() == page;
                         if sidebar_item(ui, icon, label, selected).clicked() && !selected {
@@ -414,15 +437,14 @@ impl App {
                         }
                     }
                 });
-                // the status block sits at the bottom (its height is last frame's)
-                ui.add_space((ui.available_height() - self.status_h).max(0.0));
-                self.status_h = self.status_block(ui);
+                // the core's state is a dot at the bottom
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| self.status_dot(ui));
             });
         let r = panel.response.rect;
         ui.painter().vline(r.right(), r.y_range(), edge());
     }
 
-    fn status_block(&mut self, ui: &mut Ui) -> f32 {
+    fn status_dot(&mut self, ui: &mut Ui) {
         let (colour, text) = match (&self.model.conn, self.model.running) {
             (ConnState::Connected { .. }, true) => (accent_of(ui), "Core running"),
             (ConnState::Connected { .. }, false) => (WARN, "Core stopped"),
@@ -431,15 +453,10 @@ impl App {
             (ConnState::Restarting(_), _) => (WARN, "Restarting core"),
             _ => (DANGER_TEXT, "Core not connected"),
         };
-        let out = Frame::new().fill(ROW).corner_radius(radius(R_MENU)).inner_margin(Margin::same(12)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 4.0, colour);
-                ui.label(RichText::new(text).size(TEXT_BODY).color(text_body()));
-            });
-        });
-        out.response.rect.height()
+        let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::hover());
+        ui.painter().circle_filled(r.center(), 4.0, colour);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, text));
+        resp.on_hover_text(text);
     }
 
     fn core_card(&mut self, ui: &mut Ui) {
@@ -515,7 +532,6 @@ impl App {
                 Page::ProfileEdit(name) => self.page_profile_edit(ui, &name),
                 Page::Slots => self.page_slots(ui),
                 Page::Auto => self.page_auto(ui),
-                Page::Log => self.page_log(ui),
                 Page::Settings => self.page_settings(ui),
             }
         });
@@ -524,6 +540,11 @@ impl App {
     /// The window's top-right buttons, laid out from the right.
     fn top_bar(&mut self, ui: &mut Ui) {
         let size = vec2(ui.available_width(), 32.0);
+        if self.page != Page::Controllers {
+            // the row stays, so page titles do not jump
+            ui.allocate_exact_size(size, egui::Sense::hover());
+            return;
+        }
         ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if refresh_button(ui).clicked() {
                 self.core.restart();
@@ -532,16 +553,6 @@ impl App {
                 self.live = !self.live;
                 crate::pages::live_pad::save_on(&self.data_dir, self.live);
             }
-        });
-    }
-
-    fn page_auto(&mut self, ui: &mut Ui) {
-        page_title(ui, "Auto profiles");
-        ui.add_space(24.0);
-        card(ui, |ui| {
-            ui.label(RichText::new("Switch profiles by running program").size(TEXT_TITLE).color(Color32::WHITE));
-            ui.add_space(4.0);
-            ui.label(secondary("Pick a profile that turns on when a game or app starts. This arrives in a later phase."));
         });
     }
 
@@ -619,10 +630,16 @@ impl App {
         self.sync_pairs(&ctx);
         self.sync_editor();
         self.sync_subscriptions();
+        self.sync_auto();
+        if self.page != Page::Controllers {
+            self.light = None;
+        }
         ui.painter().rect_filled(ui.max_rect(), 0.0, CHROME);
         self.sidebar(ui);
         self.content(ui);
         self.modal_layer(&ctx);
+        self.auto_modal(&ctx);
+        self.light_layer(&ctx);
         self.toast_layer(&ctx);
     }
 }
@@ -684,7 +701,6 @@ mod tests {
             Page::ProfileEdit("Xbox".into()),
             Page::Slots,
             Page::Auto,
-            Page::Log,
             Page::Settings,
         ];
         for p in pages {
@@ -721,7 +737,7 @@ mod tests {
         frame(&ctx, &mut app, t + 0.1);
         // one per card: the pair's other half is not subscribed
         assert_eq!(app.subscribed, HashSet::from([0, 1, 3, 4, 5]));
-        app.page = Page::Log;
+        app.page = Page::Settings;
         frame(&ctx, &mut app, t + 0.2);
         assert!(app.subscribed.is_empty());
         app.page = Page::Controllers;
@@ -857,6 +873,95 @@ mod tests {
     }
 
     #[test]
+    fn top_buttons_belong_to_the_controllers_page() {
+        let mut w = Win::new("ds4zima-topbar");
+        let button = egui::pos2(w.size.x - 32.0 - 32.0 - w.ctx.global_style().spacing.item_spacing.x - 16.0, 8.0 + 16.0);
+        w.app.page = Page::Settings;
+        w.settle();
+        w.click_at(button);
+        assert!(!w.app.live);
+    }
+
+    /// The live view's lightbar opens the picker, which changes the profile.
+    #[test]
+    fn clicking_the_lightbar_picks_a_colour_for_the_profile() {
+        let mut w = Win::new("ds4zima-light");
+        w.app.live = true;
+        w.settle();
+        let bar = w.ctx.read_response(egui::Id::unique(("lightbar", 0u32, 0usize))).expect("light bar").rect;
+        w.click_at(bar.center());
+        w.settle();
+        assert_eq!(w.count("Lightbar colour"), 1);
+        assert_eq!(w.app.light.as_ref().unwrap().profile, "Default");
+        // the wheel: the middle is white
+        let wheel = w.ctx.read_response(egui::Id::unique("light-wheel")).expect("wheel").rect.center();
+        w.click_at(wheel);
+        w.settle();
+        let white = w.app.model.controller(0).unwrap().color.clone().unwrap();
+        assert!(white.starts_with("#F") && white.ends_with("FF") || white == "#FFFFFF", "{white}");
+        w.click("Done");
+        w.settle();
+        assert!(w.app.light.is_none());
+        // open again: it starts from the profile's colour, and Cancel puts it back
+        w.click_at(w.ctx.read_response(egui::Id::unique(("lightbar", 0u32, 0usize))).unwrap().rect.center());
+        w.settle();
+        assert_eq!(crate::pages::editor::widgets::hex(w.app.light.as_ref().unwrap().hsv.rgb()), white);
+        w.click_at(wheel + vec2(100.0, 0.0));
+        w.settle();
+        assert_ne!(w.app.model.controller(0).unwrap().color.as_deref(), Some(white.as_str()));
+        w.click("Cancel");
+        w.settle();
+        assert!(w.app.light.is_none());
+        w.click_at(w.ctx.read_response(egui::Id::unique(("lightbar", 0u32, 0usize))).unwrap().rect.center());
+        w.settle();
+        assert_eq!(crate::pages::editor::widgets::hex(w.app.light.as_ref().unwrap().hsv.rgb()), white);
+    }
+
+    #[test]
+    fn auto_profile_rules_are_added_and_removed() {
+        let mut w = Win::new("ds4zima-auto");
+        w.app.page = Page::Auto;
+        w.settle();
+        assert_eq!(w.count("ForzaHorizon5.exe"), 1);
+        assert_eq!(w.count("All controllers: Racing"), 1);
+        for _ in 0..2 {
+            w.click("Remove");
+            w.click("Confirm remove");
+            w.settle();
+        }
+        assert_eq!(w.count("No programs yet"), 1);
+        w.click("Add program");
+        w.settle();
+        w.app.auto.edit.as_mut().unwrap().1.path = r"C:\x\game.exe".into();
+        w.settle();
+        // a profile for controller 1, picked from the drop-down
+        w.click("Keep current");
+        w.settle();
+        w.click("Xbox");
+        w.settle();
+        w.click("Save");
+        w.settle();
+        assert_eq!(w.count("Controller 1: Xbox"), 1);
+        // it came from the core: a fresh visit shows it again
+        w.app.page = Page::Controllers;
+        w.settle();
+        w.app.page = Page::Auto;
+        w.settle();
+        assert_eq!(w.count("game.exe"), 1);
+    }
+
+    #[test]
+    fn the_log_folds_open_at_the_bottom_of_settings() {
+        let mut w = Win::new("ds4zima-log-section");
+        w.app.page = Page::Settings;
+        w.settle();
+        assert_eq!(w.count("Copy all"), 0);
+        w.click("Log");
+        w.settle();
+        assert_eq!(w.count("Copy all"), 1);
+    }
+
+    #[test]
     fn hidden_in_the_tray_takes_no_live_input() {
         let mut w = Win::new("ds4zima-hidden");
         w.app.live = true;
@@ -873,7 +978,7 @@ mod tests {
         w.app.model.set_state(ConnState::NeedsRuntime);
         w.frame(vec![]);
         w.frame(vec![]);
-        for text in ["Needs .NET 10 Desktop Runtime", "Runtime needed", "Install", "Retry"] {
+        for text in ["Needs .NET 10 Desktop Runtime", "Install", "Retry"] {
             assert_eq!(w.count(text), 1, "{text}");
         }
         w.fits();

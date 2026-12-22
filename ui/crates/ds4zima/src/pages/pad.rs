@@ -134,20 +134,50 @@ pub fn body_slab(r: Rect, kind: Body) -> (Rect, CornerRadius) {
     }
 }
 
-fn light_shapes(out: &mut Vec<Shape>, r: Rect, light: Light) {
+/// Where the light is when it shines at full brightness.
+pub fn light_rects(r: Rect, light: Light) -> Vec<Rect> {
     let w = r.width();
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(r.left_top() + vec2(x0, y0) * w, r.left_top() + vec2(x1, y1) * w);
-    let (col, parts) = match light {
-        Light::Bar(c) => (c, vec![rect(0.40, 0.168, 0.60, 0.181)]),
-        Light::Strips(c) => (c, vec![rect(0.314, 0.200, 0.327, 0.356), rect(0.673, 0.200, 0.686, 0.356)]),
-    };
-    // a light that is off shows as the unlit plastic
-    let lit = col.r() > 0 || col.g() > 0 || col.b() > 0;
-    for p in parts {
-        if lit {
-            out.push(Shape::rect_filled(p.expand(w * 0.006), 6.0, col.gamma_multiply(0.25)));
+    match light {
+        Light::Bar(_) => vec![rect(0.40, 0.168, 0.60, 0.181)],
+        Light::Strips(_) => vec![rect(0.314, 0.200, 0.327, 0.356), rect(0.673, 0.200, 0.686, 0.356)],
+    }
+}
+
+/// The hue at full brightness, and the brightness (0..1) it had. `None` for black.
+pub fn light_level(c: Color32) -> Option<(Color32, f32)> {
+    let max = c.r().max(c.g()).max(c.b());
+    if max == 0 {
+        return None;
+    }
+    let up = |v: u8| (u32::from(v) * 255 / u32::from(max)) as u8;
+    Some((Color32::from_rgb(up(c.r()), up(c.g()), up(c.b())), f32::from(max) / 255.0))
+}
+
+/// The shortest a light that is on gets drawn, as a share of full.
+const MIN_LIT: f32 = 0.08;
+
+/// The part of a light that shines: shorter from both ends as it dims.
+pub fn lit_part(full: Rect, level: f32) -> Rect {
+    let k = level.clamp(MIN_LIT, 1.0);
+    let size = if full.width() >= full.height() { vec2(full.width() * k, full.height()) } else { vec2(full.width(), full.height() * k) };
+    Rect::from_center_size(full.center(), size)
+}
+
+fn light_shapes(out: &mut Vec<Shape>, r: Rect, light: Light) {
+    let w = r.width();
+    let (Light::Bar(colour) | Light::Strips(colour)) = light;
+    for full in light_rects(r, light) {
+        match light_level(colour) {
+            // the unlit plastic behind a dimmed light stays visible
+            Some((hue, level)) => {
+                out.push(Shape::rect_filled(full, 3.0, OFF));
+                let lit = lit_part(full, level);
+                out.push(Shape::rect_filled(lit.expand(w * 0.006), 6.0, hue.gamma_multiply(0.25)));
+                out.push(Shape::rect_filled(lit, 3.0, hue));
+            }
+            None => out.push(Shape::rect_stroke(full, 3.0, outline(), StrokeKind::Inside)),
         }
-        out.push(Shape::rect_filled(p, 3.0, if lit { col } else { OFF }));
     }
 }
 
@@ -227,12 +257,12 @@ pub fn paint_base(out: &mut Vec<Shape>, h: &Hot, look: Look) {
     }
 }
 
-/// The glyph or text on a control.
-pub fn paint_face(ui: &Ui, out: &mut Vec<Shape>, h: &Hot, label: &str, ink: Color32) {
+/// The glyph or text on a control, the text at `size`.
+pub fn paint_face(ui: &Ui, out: &mut Vec<Shape>, h: &Hot, label: &str, ink: Color32, size: f32) {
     let b = h.shape.bounds();
     draw_glyph(out, b.center(), h.glyph, b.width().min(b.height()) * 0.22, ink);
     if h.glyph_label_needed() {
-        let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(TEXT_CAPTION), ink);
+        let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(size), ink);
         out.push(Shape::galley(b.center() - galley.size() / 2.0, galley, ink));
     }
 }
@@ -248,6 +278,20 @@ impl Hot {
 mod tests {
     use super::*;
     use crate::controls::CONTROLS;
+
+    #[test]
+    fn a_dim_light_keeps_its_hue_and_gets_shorter() {
+        assert_eq!(light_level(Color32::BLACK), None);
+        let (hue, level) = light_level(Color32::from_rgb(0, 20, 51)).unwrap();
+        assert_eq!(hue, Color32::from_rgb(0, 100, 255));
+        assert!((level - 0.2).abs() < 1e-6);
+        assert_eq!(light_level(Color32::from_rgb(255, 128, 0)).unwrap(), (Color32::from_rgb(255, 128, 0), 1.0));
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 8.0));
+        assert_eq!(lit_part(bar, 0.5), Rect::from_min_size(pos2(25.0, 0.0), vec2(50.0, 8.0)));
+        let strip = Rect::from_min_size(pos2(0.0, 0.0), vec2(8.0, 100.0));
+        assert_eq!(lit_part(strip, 0.5), Rect::from_min_size(pos2(0.0, 25.0), vec2(8.0, 50.0)));
+        assert!(lit_part(strip, 0.001).height() > 0.0);
+    }
 
     #[test]
     fn every_hotspot_is_a_known_control() {

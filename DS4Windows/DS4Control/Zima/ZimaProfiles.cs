@@ -139,6 +139,65 @@ namespace DS4WinWPF.DS4Control.Zima
             ReloadUsers(service, normalized);
         }
 
+        /// <summary>
+        /// The profile with a fixed lightbar colour: <c>Color</c> set, the mode
+        /// back to the profile's own and no rainbow. Everything else is kept.
+        /// </summary>
+        internal static string WithLightbarColor(string xml, DS4Color color)
+        {
+            XmlDocument document = new() { XmlResolver = null, PreserveWhitespace = true };
+            document.LoadXml(xml);
+            XmlElement root = document.DocumentElement;
+
+            void Set(string element, string value)
+            {
+                XmlElement node = root[element];
+                if (node == null)
+                {
+                    node = document.CreateElement(element);
+                    root.AppendChild(node);
+                }
+
+                node.InnerText = value;
+            }
+
+            Set("Color", $"{color.red},{color.green},{color.blue}");
+            Set("LightbarMode", nameof(LightbarMode.DS4Win));
+            Set("Rainbow", "0");
+            return document.OuterXml;
+        }
+
+        /// <summary>
+        /// Saves a new lightbar colour in the profile and shows it at once on
+        /// every controller using it, without reloading the profile.
+        /// </summary>
+        internal static void SetLightbarColor(ControlService service, string name, DS4Color color)
+        {
+            string normalized = RequireExisting(name);
+            string xml = File.ReadAllText(PathFor(normalized));
+            ValidateXml(xml);
+            RequireWritable();
+            try
+            {
+                ProfilePersistence.Save(PathFor(normalized), WithLightbarColor(xml, color));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new ZimaException("io", ex.Message);
+            }
+
+            for (int i = 0; i < ControlService.CURRENT_DS4_CONTROLLER_LIMIT; i++)
+            {
+                string used = Global.useTempProfile[i] ? Global.tempprofilename[i] : Global.ProfilePath[i];
+                if (used != normalized) continue;
+
+                LightbarSettingInfo light = Global.getLightbarSettingsInfo(i);
+                light.mode = LightbarMode.DS4Win;
+                light.ds4winSettings.m_Led = color;
+                light.ds4winSettings.rainbow = 0;
+            }
+        }
+
         internal static void Create(string name)
         {
             string normalized = NormalizeNew(name);

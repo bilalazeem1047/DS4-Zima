@@ -608,6 +608,7 @@ namespace DS4WinWPF.DS4Control.Zima
                     string name = RequireString(request, "name");
                     string newName = RequireString(request, "newName");
                     await Task.Run(() => ZimaProfiles.Rename(service, name, newName)).ConfigureAwait(false);
+                    await host.RetargetAutoProfilesAsync(name, ZimaProfiles.NormalizeNew(newName)).ConfigureAwait(false);
                     profilesDirty = true;
                     return null;
                 }
@@ -616,8 +617,37 @@ namespace DS4WinWPF.DS4Control.Zima
                 {
                     string name = RequireString(request, "name");
                     await Task.Run(() => ZimaProfiles.Delete(service, name)).ConfigureAwait(false);
+                    await host.RetargetAutoProfilesAsync(name, string.Empty).ConfigureAwait(false);
                     profilesDirty = true;
                     return null;
+                }
+
+                case "lightbar.set":
+                {
+                    string profile = RequireString(request, "profile");
+                    if (!ZimaProtocol.TryParseColor(Str(request["color"]), out DS4Color color))
+                    {
+                        throw new ZimaException("badvalue", "'color' must be #RRGGBB.");
+                    }
+
+                    await Task.Run(() => ZimaProfiles.SetLightbarColor(service, profile, color)).ConfigureAwait(false);
+                    controllersDirty = true;
+                    return null;
+                }
+
+                case "autoProfile.get":
+                    return await AutoRulesAsync().ConfigureAwait(false);
+
+                case "autoProfile.set":
+                {
+                    var rules = ZimaProtocol.ParseAutoRules(request["rules"]) ??
+                        throw new ZimaException("badrequest", "'rules' is not a list of valid rules.");
+                    if (!await host.SetAutoProfilesAsync(rules).ConfigureAwait(false))
+                    {
+                        throw new ZimaException("readonly", "The auto profiles could not be saved.");
+                    }
+
+                    return await AutoRulesAsync().ConfigureAwait(false);
                 }
 
                 case "slot.set":
@@ -721,6 +751,17 @@ namespace DS4WinWPF.DS4Control.Zima
                 default:
                     throw new ZimaException("unknown", $"Unknown message type '{type}'.");
             }
+        }
+
+        private async Task<JsonObject> AutoRulesAsync()
+        {
+            JsonArray rules = new();
+            foreach (AutoProfileEntity rule in await host.GetAutoProfilesAsync().ConfigureAwait(false))
+            {
+                rules.Add(ZimaProtocol.BuildAutoRule(rule));
+            }
+
+            return new JsonObject { ["rules"] = rules };
         }
 
         private void SetDeviceSupport(ControllerSupportFamily family, bool enabled)

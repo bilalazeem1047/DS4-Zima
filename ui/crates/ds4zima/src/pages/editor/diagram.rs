@@ -31,7 +31,7 @@ pub fn show(ui: &mut Ui, width: f32, doc: &ProfileDoc, layer: Layer, selected: O
         if let (pad::Shp::Circle(c, r), "L3" | "R3") = (h.shape, h.control) {
             shapes.push(Shape::circle_stroke(c, r * 0.55, Stroke::new(1.0, white(EDGE_ALPHA as u8))));
         }
-        pad::paint_face(ui, &mut shapes, h, h.control, look.ink);
+        pad::paint_face(ui, &mut shapes, h, h.control, look.ink, TEXT_CAPTION);
         if bound_in_group(doc, layer, h.control) {
             shapes.push(Shape::circle_filled(h.shape.bounds().right_top() + vec2(-3.0, 3.0), 3.0, accent));
         }

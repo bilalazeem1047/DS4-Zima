@@ -221,67 +221,49 @@ impl App {
                     joycon_art(ui, art, if dragging == Some(c.index) { 0.45 } else { 1.0 });
                 }
                 ui.vertical(|ui| {
-                    let title = if g.is_pair() && g.other.is_some() { "Joy-Con pair".to_owned() } else { c.name.clone() };
-                    ui.label(RichText::new(title).size(TEXT_TITLE).color(Color32::WHITE));
-                    let sub = match (&g.other, &joy) {
-                        (Some(r), _) => format!("{} + {}", c.name, r.name),
-                        (None, Some(j)) => format!("{} Joy-Con on its own", cap(j.side.word())),
-                        _ => c.kind.label().to_owned(),
-                    };
-                    ui.label(caption(&sub));
+                    ui.spacing_mut().item_spacing.y = 12.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.set_min_height(32.0);
+                        let title = if g.is_pair() && g.other.is_some() { "Joy-Con pair".to_owned() } else { c.name.clone() };
+                        ui.label(RichText::new(title).size(TEXT_TITLE).color(Color32::WHITE));
+                        self.card_status(ui, &c, g.other.as_ref(), o.index);
+                        if !frozen && !narrow {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.card_actions(ui, g));
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        if frozen {
+                            ui.label(RichText::new(&o.profile).size(TEXT_LABEL).color(text_body()));
+                        } else if let Some(i) = dropdown(ui, ("profile", o.index), &o.profile, &profiles, 184.0) {
+                            let name = profiles[i].clone();
+                            self.send(Req::SetProfile { index: o.index, profile: name.clone() });
+                            if let Some(m) = self.model.controllers.iter_mut().find(|m| m.index == o.index) {
+                                m.profile = name;
+                            }
+                        }
+                        let text = match o.output_slot {
+                            Some(s) => format!("{} (slot {s})", o.output_type.label()),
+                            None => "No output".to_owned(),
+                        };
+                        ui.label(RichText::new(text).size(TEXT_LABEL).color(text_second()));
+                    });
                 });
-                if !frozen && !narrow {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.card_actions(ui, g));
-                }
             });
             if !frozen && narrow {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.card_actions(ui, g)));
             }
-            ui.add_space(16.0);
-            ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), |ui| {
-                ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
-                fact(ui, 104.0, "Connection", |ui| {
-                    ui.label(RichText::new(conn_short(c.conn)).size(TEXT_LABEL).color(text_body()));
-                });
-                fact(ui, 176.0, "Battery", |ui| battery_fact(ui, &c, g.other.as_ref()));
-                fact(ui, 184.0, "Profile", |ui| {
-                    if frozen {
-                        ui.label(RichText::new(&o.profile).size(TEXT_LABEL).color(text_body()));
-                    } else if let Some(i) = dropdown(ui, ("profile", o.index), &o.profile, &profiles, 184.0) {
-                        let name = profiles[i].clone();
-                        self.send(Req::SetProfile { index: o.index, profile: name.clone() });
-                        if let Some(m) = self.model.controllers.iter_mut().find(|m| m.index == o.index) {
-                            m.profile = name;
-                        }
-                    }
-                });
-                fact(ui, 152.0, "Output", |ui| {
-                    let text = match o.output_slot {
-                        Some(s) => format!("{} (slot {s})", o.output_type.label()),
-                        None => "No output".to_owned(),
-                    };
-                    ui.label(RichText::new(text).size(TEXT_LABEL).color(text_body()));
-                });
-                fact(ui, 128.0, "Signal", |ui| match self.model.links.get(&o.index) {
-                    Some(l) => {
-                        let bad = l.drops_last_hour > 10 || l.latency_ms > 20.0;
-                        let col = if bad { WARN } else { text_body() };
-                        ui.label(RichText::new(format!("{:.1} ms", l.latency_ms)).size(TEXT_LABEL).color(col));
-                        ui.label(caption(&format!("{} drops/hour", l.drops_last_hour)));
-                    }
-                    None => {
-                        ui.label(RichText::new("-").size(TEXT_LABEL).color(text_faint()));
-                    }
-                });
-            });
             if let Some(j) = joy.as_ref().filter(|j| !j.linked) {
                 ui.add_space(16.0);
                 self.hold_row(ui, c.index, j.hold, frozen);
             }
             if self.live && !frozen {
                 ui.add_space(16.0);
-                live_pad(ui, &c, g.is_pair(), self.model.inputs.get(&o.index));
+                if live_pad(ui, &c, g.is_pair(), self.model.inputs.get(&o.index)) {
+                    self.open_light_picker(&o, c.color.as_deref());
+                }
             }
         });
         let rect = resp.response.rect;
@@ -312,17 +294,59 @@ impl App {
         });
     }
 
+    /// Connection, battery and signal, on the row of the controller's name.
+    fn card_status(&self, ui: &mut Ui, c: &Controller, other: Option<&Controller>, owner: u32) {
+        let (icon, how) = match c.conn {
+            Conn::BT => (Icon::Bluetooth, "Connected over Bluetooth"),
+            Conn::USB => (Icon::Usb, "Connected by cable (USB)"),
+            Conn::SONYWA => (Icon::Usb, "Connected through the Sony wireless adapter"),
+            Conn::Other => (Icon::Plug, "Connection unknown"),
+        };
+        icon_mark(ui, icon, how, text_second());
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let one = |ui: &mut Ui, tag: Option<&str>, c: &Controller| {
+                if let Some(t) = tag {
+                    ui.label(caption(t));
+                }
+                let tip = if c.charging { format!("Battery {}%, charging", c.battery) } else { format!("Battery {}%", c.battery) };
+                battery(ui, c.battery, c.charging).on_hover_text(&tip);
+                ui.label(RichText::new(format!("{}%", c.battery)).size(TEXT_LABEL).color(text_body())).on_hover_text(&tip);
+                if c.charging {
+                    icon_mark(ui, Icon::Bolt, "Charging", accent_of(ui));
+                }
+            };
+            match other {
+                Some(o) => {
+                    one(ui, Some("L"), c);
+                    ui.add_space(4.0);
+                    one(ui, Some("R"), o);
+                }
+                None => one(ui, None, c),
+            }
+        });
+        if let Some(l) = self.model.links.get(&owner) {
+            let bad = l.drops_last_hour > 10 || l.latency_ms > 20.0;
+            let col = if bad { WARN } else { text_second() };
+            ui.label(RichText::new(format!("{:.1} ms", l.latency_ms)).size(TEXT_BODY).color(col)).on_hover_text("Input delay from the controller");
+            if l.drops_last_hour > 0 {
+                ui.label(RichText::new(format!("{} drops/hour", l.drops_last_hour)).size(TEXT_NOTE).color(if bad { WARN } else { text_faint() }))
+                    .on_hover_text("Times the controller dropped out in the last hour");
+            }
+        }
+    }
+
     /// The pills at the top right of a card (laid out right to left).
     fn card_actions(&mut self, ui: &mut Ui, g: &CardGroup) {
         let c = &g.main;
         let ctx = ui.ctx().clone();
-        if pill_button(ui, "Disconnect").clicked() {
+        if icon_button(ui, Icon::Power, "Disconnect").clicked() {
             self.send(Req::ControllerDisconnect { index: c.index });
             if let Some(r) = &g.other {
                 self.send(Req::ControllerDisconnect { index: r.index });
             }
         }
-        if pill_button(ui, "Identify").clicked() {
+        if icon_button(ui, Icon::Vibrate, "Identify (vibrate)").clicked() {
             self.send(Req::ControllerIdentify { index: c.index });
             if let Some(r) = &g.other {
                 self.send(Req::ControllerIdentify { index: r.index });
@@ -418,53 +442,5 @@ impl App {
         if !fresh && (clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.joy.picker = None;
         }
-    }
-}
-
-fn cap(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
-fn fact(ui: &mut Ui, width: f32, label: &str, add: impl FnOnce(&mut Ui)) {
-    // a size known up front, so a narrow window wraps the row instead of widening the card
-    ui.allocate_ui_with_layout(vec2(width, 52.0), Layout::top_down(Align::Min), |ui| {
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(caption(label));
-        add(ui);
-    });
-}
-
-fn conn_short(c: Conn) -> &'static str {
-    match c {
-        Conn::BT => "Bluetooth",
-        Conn::USB => "USB",
-        Conn::SONYWA => "Sony adapter",
-        Conn::Other => "Unknown",
-    }
-}
-
-fn battery_fact(ui: &mut Ui, c: &Controller, other: Option<&Controller>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let one = |ui: &mut Ui, tag: Option<&str>, c: &Controller| {
-            if let Some(t) = tag {
-                ui.label(caption(t));
-            }
-            battery(ui, c.battery, c.charging);
-            ui.label(RichText::new(format!("{}%", c.battery)).size(TEXT_LABEL).color(text_body()));
-        };
-        match other {
-            Some(o) => {
-                one(ui, Some("L"), c);
-                ui.add_space(4.0);
-                one(ui, Some("R"), o);
-            }
-            None => one(ui, None, c),
-        }
-    });
-    if c.charging || other.is_some_and(|o| o.charging) {
-        ui.label(RichText::new("Charging").size(TEXT_NOTE).color(accent_of(ui)));
     }
 }

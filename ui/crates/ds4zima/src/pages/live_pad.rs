@@ -10,8 +10,10 @@ use std::path::Path;
 use zima_ui::{theme::*, *};
 
 /// Width of the drawing, and the height of the slot it tilts inside.
-const WIDTH: f32 = 320.0;
-const SLOT_H: f32 = 300.0;
+const WIDTH: f32 = 600.0;
+const SLOT_H: f32 = 500.0;
+/// The width the drawing's label size was chosen for.
+const TEXT_BASE_W: f32 = 320.0;
 
 // ---- the on/off setting ----
 
@@ -181,7 +183,7 @@ pub fn stick_offset(x: u8, y: u8) -> Vec2 {
 }
 
 /// `#RRGGBB`, as the core sends a light's colour.
-fn hex_colour(s: &str) -> Option<Color32> {
+pub fn hex_colour(s: &str) -> Option<Color32> {
     let h = s.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii())?;
     let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
     Some(Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?))
@@ -307,7 +309,7 @@ fn shapes(ui: &Ui, r: Rect, s: Layout, body: Body, input: Option<&Input>, trail:
                 look.ink = CHROME;
             }
         }
-        pad::paint_face(ui, &mut out, h, label, look.ink);
+        pad::paint_face(ui, &mut out, h, label, look.ink, TEXT_CAPTION * (r.width() / TEXT_BASE_W).max(1.0));
         if let ("Touchpad", Shp::Rect(rect, _)) = (h.control, h.shape) {
             trail.paint(&mut out, rect, now, if down { CHROME } else { accent });
         }
@@ -431,12 +433,13 @@ fn paint_transformed(ui: &Ui, shapes: Vec<Shape>, t: Warp) {
     }
 }
 
-/// Draws one controller's live view, centred in the available width.
-pub fn live_pad(ui: &mut Ui, c: &Controller, pair: bool, input: Option<&Input>) {
+/// Draws one controller's live view, centred in the available width. Returns
+/// true when its light was clicked (to change the colour).
+pub fn live_pad(ui: &mut Ui, c: &Controller, pair: bool, input: Option<&Input>) -> bool {
     let width = ui.available_width().min(WIDTH);
     let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), SLOT_H * width / WIDTH), Sense::hover());
     if !ui.is_rect_visible(slot) {
-        return;
+        return false;
     }
     let id = Id::unique(("live-tilt", c.index));
     let mut tilt: Tilt = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
@@ -455,14 +458,32 @@ pub fn live_pad(ui: &mut Ui, c: &Controller, pair: bool, input: Option<&Input>) 
         ui.ctx().request_repaint();
     }
     let r = Rect::from_center_size(slot.center(), vec2(width, pad::height_for(width)));
-    let drawn = shapes(ui, r, layout, body_of(layout, c), input, &trail, now);
+    let body = body_of(layout, c);
+    let drawn = shapes(ui, r, layout, body, input, &trail, now);
     // the drawing's own bounds, which are narrower than `r` for one Joy-Con
     let used = drawn.iter().fold(Rect::NOTHING, |a, s| a.union(s.visual_bounding_rect()));
     let t = Warp::new(used, tilt.turn, tilt.pitch).fit(used, slot);
     paint_transformed(ui, drawn, t);
+    let mut clicked = false;
+    if let Body::Pad { light: Some(light), .. } = body {
+        for (n, full) in pad::light_rects(r, light).into_iter().enumerate() {
+            // the light's place on screen after tilting, with room to hit it
+            let hit = [full.left_top(), full.right_top(), full.left_bottom(), full.right_bottom()]
+                .into_iter()
+                .fold(Rect::NOTHING, |mut a, p| {
+                    a.extend_with(t.apply(p));
+                    a
+                });
+            let hit = Rect::from_center_size(hit.center(), hit.size().max(Vec2::splat(20.0)));
+            let resp = ui.interact(hit, Id::unique(("lightbar", c.index, n)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Lightbar colour"));
+            clicked |= resp.on_hover_text("Change the lightbar colour").on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        }
+    }
     if input.is_none() {
         ui.vertical_centered(|ui| ui.label(caption("Waiting for input. Move a stick or press a button.")));
     }
+    clicked
 }
 
 #[cfg(test)]

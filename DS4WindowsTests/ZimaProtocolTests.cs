@@ -51,6 +51,56 @@ namespace DS4WindowsTests
         }
 
         [TestMethod]
+        public void ParsesColors()
+        {
+            Assert.IsTrue(ZimaProtocol.TryParseColor("#B026ff", out DS4Color c));
+            Assert.AreEqual((176, 38, 255), (c.red, c.green, c.blue));
+            foreach (string bad in new[] { null, "B026FF", "#B026F", "#GG0000", "# 00000" })
+                Assert.IsFalse(ZimaProtocol.TryParseColor(bad, out _), bad);
+        }
+
+        [TestMethod]
+        public void LightbarColorChangesOnlyTheLight()
+        {
+            const string xml = "<?xml version=\"1.0\"?>\r\n<DS4Windows>\r\n  <Color>0,0,255</Color>\r\n" +
+                "  <LightbarMode>Passthru</LightbarMode>\r\n  <RumbleBoost>100</RumbleBoost>\r\n</DS4Windows>";
+            string changed = ZimaProfiles.WithLightbarColor(xml, new DS4Color(255, 128, 0));
+            StringAssert.Contains(changed, "<Color>255,128,0</Color>");
+            StringAssert.Contains(changed, "<LightbarMode>DS4Win</LightbarMode>");
+            StringAssert.Contains(changed, "<Rainbow>0</Rainbow>");
+            StringAssert.Contains(changed, "<RumbleBoost>100</RumbleBoost>");
+            ZimaProfiles.ValidateXml(changed);
+        }
+
+        [TestMethod]
+        public void AutoRulesRoundTrip()
+        {
+            JsonNode sent = JsonNode.Parse("[{\"path\":\"*game.exe\",\"title\":\"\",\"device\":\"DS4\"," +
+                "\"enabled\":false,\"applyToAll\":true,\"profiles\":[\"Racing\",\"\"],\"turnOff\":true}]");
+            var rules = ZimaProtocol.ParseAutoRules(sent);
+            Assert.AreEqual(1, rules.Count);
+            JsonObject back = ZimaProtocol.BuildAutoRule(rules[0]);
+            Assert.AreEqual("*game.exe", (string)back["path"]);
+            Assert.AreEqual("DS4", (string)back["device"]);
+            Assert.IsFalse((bool)back["enabled"]);
+            Assert.IsTrue((bool)back["applyToAll"]);
+            Assert.IsTrue((bool)back["turnOff"]);
+            Assert.AreEqual(8, back["profiles"].AsArray().Count);
+            Assert.AreEqual("Racing", (string)back["profiles"][0]);
+        }
+
+        [TestMethod]
+        [DataRow("{}")]
+        [DataRow("[1]")]
+        [DataRow("[{\"path\":\"\",\"title\":\" \"}]")]
+        [DataRow("[{\"path\":\"a.exe\",\"device\":\"Toaster\"}]")]
+        [DataRow("[{\"path\":\"a.exe\",\"device\":\"42\"}]")]
+        public void RejectsBadAutoRules(string json)
+        {
+            Assert.IsNull(ZimaProtocol.ParseAutoRules(JsonNode.Parse(json)));
+        }
+
+        [TestMethod]
         public void RejectsUnknownOutputType()
         {
             Assert.IsFalse(ZimaProtocol.TryParseOutputType("Bogus", out _));

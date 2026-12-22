@@ -204,3 +204,45 @@ is sent in a `controllers` event.
 Motion axes, for drawing: DS4Windows `accel` is x, y negated and z as reported,
 so flat on a table is `[0,-1,0]`, `z` > 0 means the top edge is pitched away
 from the player and `z` < 0 that it is raised.
+
+## v1.4: lightbar colour and auto profiles
+
+The handshake `proto` stays 1. A core older than v1.4 answers these with `err`
+code `unknown`.
+
+### Lightbar
+
+- `lightbar.set` `{"profile":"Default","color":"#RRGGBB"}` -> `ok`. Writes a
+  fixed colour into the profile: `Color`, `LightbarMode` = `DS4Win` and
+  `Rainbow` = 0; everything else in the file is kept. Every controller using the
+  profile shows it at once, without a profile reload, and the change arrives as
+  `Controller.color` in a `controllers` event. Errors: `badvalue`, `badname`,
+  `notfound`, `badxml`, `readonly`, `io`. A profile that shows the battery level
+  keeps doing so, with `color` as its full-charge colour.
+
+`Controller.color` includes dimming. The UI draws its hue at full brightness and
+shows the brightness (largest channel / 255) as the length of the light.
+
+### Auto profiles
+
+The rules are the core's `Auto Profiles.xml`; the core watches the foreground
+window and switches profiles itself.
+
+Rule = `{"path":"C:\\Games\\game.exe","title":"","device":"Any|DualSense|DS4|DS3|SwitchPro|JoyCons","enabled":true,"applyToAll":false,"profiles":[8 strings],"turnOff":false}`
+
+- `path` and `title` match ignoring case; a leading `^` means "starts with",
+  a leading `*` "contains" and a trailing `$` "ends with". At least one of the
+  two is set.
+- `profiles[n]` is for controller n+1; `""` leaves it as it is. With
+  `applyToAll`, `profiles[0]` is used for every controller.
+- `turnOff` stops the controller service while the program is in front.
+
+Requests:
+- `autoProfile.get` -> `{"rules":[Rule]}`
+- `autoProfile.set` `{"rules":[Rule]}` replaces the whole list and saves it ->
+  `{"rules":[Rule]}`. Errors: `badrequest` (a malformed rule; nothing changes),
+  `readonly`.
+
+`profile.rename` renames the profile in the rules too; `profile.delete` sets
+those entries to `""`. Whether leaving a matched program goes back to the
+controller's own profile is the setting `autoProfileRevertDefaultProfile`.

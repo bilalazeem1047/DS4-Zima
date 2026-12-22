@@ -199,9 +199,10 @@ pub fn labeled_switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     .inner
 }
 
-/// A row in the sidebar: icon glyph, label, accent bar when selected.
+/// A square in the sidebar: the icon alone (its name is the hover text), with
+/// an accent bar when selected.
 pub fn sidebar_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let fill = match (selected, resp.hovered()) {
         (true, true) => RAISED_HOT,
         (true, false) => RAISED,
@@ -215,11 +216,28 @@ pub fn sidebar_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> Res
         let bar = Rect::from_center_size(egui::pos2(rect.left() + 2.0, rect.center().y), vec2(4.0, 16.0));
         p.rect_filled(bar, 2.0, accent);
     }
-    let fg = if selected { grey(255) } else { text_body() };
     let ic = if selected { accent } else { text_second() };
-    paint_icon(p, egui::pos2(rect.left() + 22.0, rect.center().y), icon, ic);
-    p.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(TEXT_LABEL), fg);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    paint_icon(p, rect.center(), icon, ic);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A round button that is only an icon; `label` is its hover text.
+pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    let hot = resp.hovered() || resp.is_pointer_button_down_on();
+    ui.painter().circle_filled(rect.center(), 16.0, white(if hot { BUTTON_HOT_ALPHA } else { BUTTON_ALPHA }));
+    paint_icon(ui.painter(), rect.center(), icon, if hot { grey(255) } else { text_body() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// An icon that only tells something; `label` is its hover text.
+pub fn icon_mark(ui: &mut Ui, icon: Icon, label: &str, colour: Color32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 24.0), Sense::hover());
+    paint_icon(ui.painter(), rect.center(), icon, colour);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label));
+    resp.on_hover_text(label)
 }
 
 /// A small battery: outline, fill by level, accent when charging.
@@ -503,8 +521,12 @@ pub enum Icon {
     Profile,
     Plug,
     Auto,
-    Log,
     Sliders,
+    Bluetooth,
+    Usb,
+    Vibrate,
+    Power,
+    Bolt,
 }
 
 fn arc(c: egui::Pos2, r: f32, from: f32, to: f32) -> Vec<egui::Pos2> {
@@ -538,17 +560,47 @@ pub fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, colour: Color32)
             line(vec2(0.0, 3.0), vec2(0.0, 8.0));
         }
         Icon::Auto => {
-            let a = arc(c, 7.0, -0.4, std::f32::consts::PI * 1.2);
-            let end = a[a.len() - 1];
-            p.add(egui::Shape::line(a, s));
-            p.add(egui::Shape::line(vec![end + vec2(-1.0, -4.5), end, end + vec2(4.5, -1.0)], s));
-            let b = arc(c, 7.0, std::f32::consts::PI * 1.4, std::f32::consts::TAU + 0.4);
-            p.add(egui::Shape::line(b, s));
+            // a program window, with swap arrows over its open corner
+            let path = |pts: &[(f32, f32)]| p.add(egui::Shape::line(pts.iter().map(|&(x, y)| c + vec2(x, y)).collect(), s));
+            path(&[(-3.0, 4.0), (-9.0, 4.0), (-9.0, -8.0), (7.0, -8.0), (7.0, -2.0)]);
+            line(vec2(-9.0, -4.0), vec2(7.0, -4.0));
+            line(vec2(0.0, 2.0), vec2(9.0, 2.0));
+            path(&[(6.0, -0.5), (9.0, 2.0), (6.0, 4.5)]);
+            line(vec2(0.0, 7.5), vec2(9.0, 7.5));
+            path(&[(3.0, 5.0), (0.0, 7.5), (3.0, 10.0)]);
         }
-        Icon::Log => {
-            line(vec2(-7.0, -5.0), vec2(7.0, -5.0));
-            line(vec2(-7.0, 0.0), vec2(4.0, 0.0));
-            line(vec2(-7.0, 5.0), vec2(1.0, 5.0));
+        Icon::Bluetooth => {
+            let pts = [(-4.0, -4.0), (4.0, 4.0), (0.0, 7.5), (0.0, -7.5), (4.0, -4.0), (-4.0, 4.0)];
+            p.add(egui::Shape::line(pts.iter().map(|&(x, y)| c + vec2(x, y)).collect(), s));
+        }
+        Icon::Usb => {
+            // the USB trident: stem with an arrow head, two side branches
+            line(vec2(0.0, -6.0), vec2(0.0, 5.0));
+            p.add(egui::Shape::convex_polygon(vec![c + vec2(0.0, -8.5), c + vec2(2.5, -4.5), c + vec2(-2.5, -4.5)], colour, Stroke::NONE));
+            p.circle_filled(c + vec2(0.0, 6.0), 2.0, colour);
+            p.add(egui::Shape::line(vec![c + vec2(0.0, 3.0), c + vec2(-4.5, 0.0), c + vec2(-4.5, -2.0)], s));
+            p.circle_filled(c + vec2(-4.5, -2.5), 1.6, colour);
+            p.add(egui::Shape::line(vec![c + vec2(0.0, 1.0), c + vec2(4.5, -2.0), c + vec2(4.5, -3.5)], s));
+            p.rect_filled(Rect::from_center_size(c + vec2(4.5, -4.0), vec2(3.0, 3.0)), 0.0, colour);
+        }
+        Icon::Vibrate => {
+            p.rect_stroke(Rect::from_center_size(c, vec2(8.0, 14.0)), 2.0, s, StrokeKind::Middle);
+            for x in [-7.5, 7.5] {
+                line(vec2(x, -4.0), vec2(x, 4.0));
+            }
+            for x in [-10.5, 10.5] {
+                line(vec2(x, -2.0), vec2(x, 2.0));
+            }
+        }
+        Icon::Power => {
+            let gap = 0.6;
+            let top = -std::f32::consts::FRAC_PI_2;
+            p.add(egui::Shape::line(arc(c + vec2(0.0, 0.5), 6.5, top + gap, top + std::f32::consts::TAU - gap), s));
+            line(vec2(0.0, -8.0), vec2(0.0, -1.0));
+        }
+        Icon::Bolt => {
+            let pts = [(1.5, -7.0), (-3.5, 1.0), (0.0, 1.0), (-1.5, 7.0), (3.5, -1.0), (0.0, -1.0)];
+            p.add(egui::Shape::closed_line(pts.iter().map(|&(x, y)| c + vec2(x, y)).collect(), s));
         }
         Icon::Sliders => {
             for (y, x) in [(-5.0, -2.0), (0.0, 3.0), (5.0, -3.0)] {

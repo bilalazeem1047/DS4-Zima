@@ -19,7 +19,7 @@ impl App {
     pub(crate) fn page_settings(&mut self, ui: &mut Ui) {
         page_title(ui, "Settings");
         ui.add_space(16.0);
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
             self.appearance(ui);
             self.window_behaviour(ui);
             if !self.model.support.is_empty() {
@@ -38,6 +38,7 @@ impl App {
                     }
                 });
             }
+            self.log_section(ui);
             ui.add_space(24.0);
         });
     }

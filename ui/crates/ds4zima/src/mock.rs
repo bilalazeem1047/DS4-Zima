@@ -2,6 +2,7 @@
 //! slots, a log and settings, so the UI works without Windows.
 use crate::core::{Cmd, ConnState, CoreEvent};
 use crate::model::{link_joycons, unlink_joycons};
+use crate::profile_xml::ProfileDoc;
 use crate::protocol::*;
 use eframe::egui::Context;
 use serde_json::{json, Map, Value};
@@ -19,7 +20,10 @@ pub struct MockCore {
     pub settings: Settings,
     pub log: Vec<LogLine>,
     pub running: bool,
+    pub auto_rules: Vec<AutoRule>,
     pub subscribed: BTreeSet<u32>,
+    /// Pads lie flat (`DS4ZIMA_MOCK_STILL=1`), for screenshots and clicking.
+    still: bool,
     t: f32,
     since_link: f32,
     since_log: f32,
@@ -87,6 +91,7 @@ impl MockCore {
         settings.insert("startMinimized".into(), json!(false));
         settings.insert("checkForUpdates".into(), json!(true));
         settings.insert("closeMinimizes".into(), json!(true));
+        settings.insert("autoProfileRevertDefaultProfile".into(), json!(true));
         settings.insert("hideDs4Controller".into(), json!(true));
         settings.insert("flashWhenLate".into(), json!(true));
         settings.insert("flashWhenLateAt".into(), json!(500));
@@ -112,7 +117,9 @@ impl MockCore {
             settings,
             log,
             running: true,
+            auto_rules: sample_rules(),
             subscribed: BTreeSet::new(),
+            still: std::env::var_os("DS4ZIMA_MOCK_STILL").is_some(),
             t: 0.0,
             since_link: 0.0,
             since_log: 0.0,
@@ -140,7 +147,8 @@ impl MockCore {
         if family == "DualSense" && enabled && self.blocked.iter().any(|b| b.family == family) {
             self.blocked.retain(|b| b.family != family);
             let mut ds = controller(6, "DualSense", Kind::DualSense, Conn::BT, 82, false, Some(6), OutputType::X360);
-            ds.color = Some("#B026FF".into());
+            // at half brightness, so the shorter strips show
+            ds.color = Some("#581380".into());
             self.controllers.push(ds);
             if let Some(s) = self.slots.iter_mut().find(|s| s.slot == 6) {
                 s.ty = OutputType::X360;
@@ -234,6 +242,21 @@ impl MockCore {
         let mut out = self.changed();
         out.push(Event::JoyconGesture { kind, indices: idx });
         out
+    }
+
+    /// A fixed colour in the profile, shown at once by every light using it.
+    fn set_lightbar(&mut self, profile: &str, color: &str) -> Result<(), (&'static str, &'static str)> {
+        let rgb = color.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or(("badvalue", "'color' must be #RRGGBB."))?;
+        let xml = &mut self.profiles.iter_mut().find(|p| p.0 == profile).ok_or(("notfound", "no such profile"))?.1;
+        let mut doc = ProfileDoc::parse(xml).map_err(|_| ("badxml", "the profile could not be read"))?;
+        doc.set_color("Color", [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
+        doc.set("LightbarMode", "DS4Win");
+        doc.set("Rainbow", "0");
+        *xml = doc.to_xml();
+        for c in self.controllers.iter_mut().filter(|c| c.profile == profile && matches!(c.kind, Kind::DS4 | Kind::DualSense)) {
+            c.color = Some(color.to_owned());
+        }
+        Ok(())
     }
 
     fn push_log(&mut self, level: &str, msg: &str) -> Event {
@@ -467,6 +490,18 @@ impl MockCore {
                     out.push(Self::err(id, "badvalue", "Unknown controller family."));
                 }
             }
+            Req::LightbarSet { profile, color } => match self.set_lightbar(profile, color) {
+                Ok(()) => {
+                    out.push(Self::ok(id, json!({})));
+                    out.push(self.controllers_event());
+                }
+                Err((code, msg)) => out.push(Self::err(id, code, msg)),
+            },
+            Req::AutoProfileGet => out.push(Self::ok(id, json!({"rules": self.auto_rules}))),
+            Req::AutoProfileSet { rules } => {
+                self.auto_rules = rules.clone();
+                out.push(Self::ok(id, json!({"rules": self.auto_rules})));
+            }
             Req::LogExport { path } => {
                 let text: String = self.log.iter().map(|l| format!("{} {:?} {}\n", l.time, l.level, l.msg)).collect();
                 match std::fs::write(path, text) {
@@ -489,7 +524,11 @@ impl MockCore {
             return out;
         }
         for &i in &self.subscribed {
-            out.push(Event::Input(fake_input(i, self.t)));
+            let mut input = fake_input(i, self.t);
+            if self.still {
+                (input.gyro, input.accel) = ([0.0; 3], [0.0, -1.0, 0.0]);
+            }
+            out.push(Event::Input(input));
         }
         if self.since_link >= 2.0 {
             self.since_link = 0.0;
@@ -532,6 +571,19 @@ impl Default for MockCore {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn sample_rules() -> Vec<AutoRule> {
+    let mut racing = AutoRule::new();
+    racing.path = r"C:\Games\Forza Horizon 5\ForzaHorizon5.exe".into();
+    racing.apply_to_all = true;
+    racing.profiles[0] = "Racing".into();
+    let mut platformer = AutoRule::new();
+    platformer.path = r"*hollow_knight.exe".into();
+    platformer.profiles[0] = "Platformer".into();
+    platformer.profiles[1] = "Xbox".into();
+    platformer.enabled = false;
+    vec![racing, platformer]
 }
 
 fn line(level: &str, msg: &str) -> LogLine {

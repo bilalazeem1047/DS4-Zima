@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -548,6 +550,78 @@ namespace DS4WinWPF.DS4Control.Zima
 
             Task change = state ? StartServiceAsync() : StopServiceAsync();
             Util.LogAssistBackgroundTask(change);
+        }
+
+        /// <summary>A copy of the rules, read on the thread that owns them.</summary>
+        internal Task<AutoProfileEntity[]> GetAutoProfilesAsync() =>
+            dispatcher.InvokeAsync(() => autoProfileHolder.AutoProfileColl.ToArray()).Task;
+
+        /// <summary>Replaces and saves the rules. False when the file could not be written.</summary>
+        internal async Task<bool> SetAutoProfilesAsync(IReadOnlyList<AutoProfileEntity> rules)
+        {
+            bool saved = await dispatcher.InvokeAsync(() => ReplaceAutoProfiles(rules)).Task.ConfigureAwait(false);
+            // With no rules left the watcher stops; run it once more so a
+            // profile it switched to is reverted.
+            if (saved && rules.Count == 0 && Interlocked.Exchange(ref autoProfilesTimerTickActive, 1) == 0)
+            {
+                try { autoProfileChecker.Process(); }
+                finally { Interlocked.Exchange(ref autoProfilesTimerTickActive, 0); }
+            }
+
+            return saved;
+        }
+
+        /// <summary>
+        /// Follows a renamed profile in the rules; an empty
+        /// <paramref name="newName"/> (deleted) leaves that controller alone.
+        /// </summary>
+        internal Task RetargetAutoProfilesAsync(string oldName, string newName) =>
+            dispatcher.InvokeAsync(() =>
+            {
+                bool changed = false;
+                foreach (AutoProfileEntity rule in autoProfileHolder.AutoProfileColl)
+                {
+                    string[] names = rule.ProfileNames;
+                    for (int i = 0; i < names.Length; i++)
+                    {
+                        if (!string.Equals(names[i], oldName, StringComparison.OrdinalIgnoreCase)) continue;
+                        names[i] = newName;
+                        changed = true;
+                    }
+                }
+
+                if (changed && !SaveAutoProfiles())
+                {
+                    AppLogger.LogToGui("Auto profiles could not be saved.", true);
+                }
+            }).Task;
+
+        private bool ReplaceAutoProfiles(IReadOnlyList<AutoProfileEntity> rules)
+        {
+            var list = autoProfileHolder.AutoProfileColl;
+            AutoProfileEntity[] before = list.ToArray();
+            void Fill(IEnumerable<AutoProfileEntity> entries)
+            {
+                list.Clear();
+                foreach (AutoProfileEntity rule in entries) list.Add(rule);
+            }
+
+            Fill(rules);
+            if (SaveAutoProfiles()) return true;
+            Fill(before);
+            return false;
+        }
+
+        private bool SaveAutoProfiles()
+        {
+            try
+            {
+                return autoProfileHolder.Save(Path.Combine(Global.appdatapath, "Auto Profiles.xml"));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
         }
 
         private void CheckAutoProfileStatus()
