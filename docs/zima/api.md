@@ -93,6 +93,17 @@ when a pair changes because of a button gesture on the controllers (see
 core: press L on a left and R on a right Joy-Con within 0.5 s to link;
 hold SL+SR on one half for 2 s to unlink it), so the UI can toast it.
 
+Core behaviour notes:
+- Auto-mode rule: an explicit unlink (request, gesture or UI) deletes the saved
+  pair and stops auto mode from re-joining exactly that left+right combination.
+  Either half may still auto-pair with a different Joy-Con. Any explicit link
+  that involves either half lifts the block. The block is kept in memory only,
+  so it ends when the core exits. Saved pairs are joined before any other
+  auto-pairing, in both modes.
+- A joined Joy-Con 2 pair is a single device in the core, so it is reported as
+  one Controller with `linked` true, `owner` true and `partner` null.
+- Link and unlink button gestures are recognised on original Joy-Cons only.
+
 ### Sideways (Horizontal) standalone Joy-Con mapping
 
 A standalone Joy-Con with `hold` = `Horizontal` maps by physical position as

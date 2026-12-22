@@ -2239,6 +2239,33 @@ public sealed partial class Switch2RuntimeInputDevice : DS4Device
 
     public override void StopUpdate() => TryPublishTerminalNeutral();
 
+    /// <summary>
+    /// Identify: chases the player LEDs briefly, then restores this device's
+    /// normal player pattern. No-op without a live Bluetooth feedback owner.
+    /// </summary>
+    internal async System.Threading.Tasks.Task FlashPlayerLedsAsync()
+    {
+        Switch2BluetoothFeedbackLifetime lifetime;
+        byte restore;
+        lock (publicationGate)
+        {
+            lifetime = bluetoothFeedbackLifetime;
+            if (lifetime == null || runtimeState != Switch2RuntimeInputDeviceState.Active) return;
+            restore = DeviceSlotNumber >= 0 && DeviceSlotNumber < 8 ? checked((byte)(DeviceSlotNumber + 1)) : (byte)1;
+        }
+        try
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                lifetime.TryRequestPlayerLed(4);
+                await System.Threading.Tasks.Task.Delay(120).ConfigureAwait(false);
+                lifetime.TryRequestPlayerLed(1);
+                await System.Threading.Tasks.Task.Delay(120).ConfigureAwait(false);
+            }
+        }
+        finally { lifetime.TryRequestPlayerLed(restore); }
+    }
+
     internal bool TrySetHighRateMouseSource(
         Switch2ContinuousMouseSource source, bool active,
         double velocityX, double velocityY, long profileRevision)

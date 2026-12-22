@@ -108,6 +108,30 @@ namespace DS4WinWPF.DS4Control.Zima
             ["flashWhenLate"] = B(() => Global.FlashWhenLate, v => Global.FlashWhenLate = v),
             ["flashWhenLateAt"] = I(() => Global.FlashWhenLateAt, v => Global.FlashWhenLateAt = v, 0, 1000),
 
+            // Joy-Con pairing: "auto" joins L+R by itself (saved pairs first),
+            // "manual" only on explicit link requests and gestures. Explicit
+            // link/unlink works in both modes.
+            ["joyConPairing"] = new Entry
+            {
+                Kind = Kind.String,
+                Get = () => ZimaProtocol.JoyConPairingName(Global.DeviceOptions.JoyConDeviceOpts.AutomaticPairing),
+                Set = (service, v) =>
+                {
+                    if (!ZimaProtocol.TryParseJoyConPairing((string)v, out bool automatic))
+                    {
+                        throw new ZimaException("badvalue", "'joyConPairing' must be \"auto\" or \"manual\".");
+                    }
+
+                    Global.DeviceOptions.JoyConDeviceOpts.AutomaticPairing = automatic;
+                    if (automatic && service != null && service.running)
+                    {
+                        Util.LogAssistBackgroundTask(service.ReconcileAutomaticNintendoJoyConPairsAsync().AsTask());
+                    }
+
+                    return true;
+                },
+            },
+
             // Notifications: 0 off, 1 warnings only, 2 all.
             ["notifications"] = I(() => Global.Notifications, v => Global.Notifications = v, 0, 2),
 

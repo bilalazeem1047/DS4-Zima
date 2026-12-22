@@ -67,6 +67,8 @@ internal sealed partial class Switch2BluetoothProductionCoordinator
             // Remove local tracking first so a concurrent physical disconnect
             // cannot schedule a second survivor recovery for this explicit action.
             lock (sync) joinedJoyCons.Remove(token);
+            // Do not let automatic pairing rejoin exactly these two halves.
+            autoPairSuppression.Suppress(pair.Left.PeerId, pair.Right.PeerId);
             if (!registrationService.TryRemove(token, LifecycleTimeoutMilliseconds, out var failure))
             {
                 RestoreDeletedPairRecords(deleted);

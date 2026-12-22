@@ -25,11 +25,13 @@ public partial class ControlService
         NintendoJoyConCandidate other)
     {
         if (!preferred.IsValid || !other.IsValid || preferred.IsLeft == other.IsLeft ||
-            preferred.IsOriginal != other.IsOriginal || Global.DeviceOptions.JoyConDeviceOpts.AutomaticPairing) return false;
+            preferred.IsOriginal != other.IsOriginal) return false;
+        // Explicit links work in automatic pairing mode too (they are remembered).
         if (!preferred.IsOriginal)
         {
             var left = preferred.IsLeft ? preferred : other;
             var right = preferred.IsLeft ? other : preferred;
+            using var manual = switch2BluetoothProductionCoordinator.BeginManualPairingAction();
             return (await CreateAndActivateSwitch2JoyConPairAsync(left.Switch2.Id, right.Switch2.Id,
                 preferredCandidateId: preferred.Switch2.Id)).Succeeded;
         }
@@ -37,7 +39,7 @@ public partial class ControlService
         {
             lock (serviceLifecycleLock)
             {
-                if (!running || Global.DeviceOptions.JoyConDeviceOpts.AutomaticPairing) return false;
+                if (!running) return false;
                 return LinkLegacyJoyCons(preferred.Original, other.Original, remember: true);
             }
         });
@@ -45,13 +47,19 @@ public partial class ControlService
 
     internal async ValueTask<bool> UnlinkNintendoJoyConsAsync(NintendoJoyConJoined joined)
     {
-        if (!joined.IsValid || Global.DeviceOptions.JoyConDeviceOpts.AutomaticPairing) return false;
-        if (joined.Original == null) return (await UnlinkSwitch2JoyConsAsync(joined.Switch2)).Succeeded;
+        if (!joined.IsValid) return false;
+        if (joined.Original == null)
+        {
+            // Works in automatic pairing mode too; the coordinator forgets the
+            // pair and suppresses automatic re-joining of exactly these halves.
+            using var manual = switch2BluetoothProductionCoordinator.BeginManualPairingAction();
+            return (await UnlinkSwitch2JoyConsAsync(joined.Switch2)).Succeeded;
+        }
         return await Task.Run(() =>
         {
             lock (serviceLifecycleLock)
             {
-                if (!running || Global.DeviceOptions.JoyConDeviceOpts.AutomaticPairing) return false;
+                if (!running) return false;
                 if (!ReferenceEquals(legacyJoyConLinks.GetJoinedGroup(joined.Original.Owner.Device), joined.Original))
                     return false;
                 var leftId = joined.Original.Left.Device.ProfileLinkId;
@@ -76,6 +84,8 @@ public partial class ControlService
                 if (!result) RestoreSavedPairAfterFailedUnlink();
                 if (result)
                 {
+                    // Automatic pairing must not rejoin exactly these two until linked again.
+                    legacyAutoPairSuppression.Suppress(leftId, rightId);
                     NintendoJoyConTopologyChanged?.Invoke(this, EventArgs.Empty);
                 }
                 return result;
@@ -114,12 +124,12 @@ public partial class ControlService
                 if (left != null && right != null) { preferred = saved.PreferLeft ? left : right; break; }
                 left = right = null;
             }
-            if (preferred == null && Global.DeviceOptions.JoyConDeviceOpts.AutomaticPairing)
-            {
-                left = candidates.FirstOrDefault(item => item.IsLeft);
-                right = candidates.FirstOrDefault(item => !item.IsLeft);
-                if (left != null && right != null) preferred = left.Generation < right.Generation ? left : right;
-            }
+            if (preferred == null && Global.DeviceOptions.JoyConDeviceOpts.AutomaticPairing &&
+                legacyAutoPairSuppression.TrySelect(candidates.Where(item => item.IsLeft).ToArray(),
+                    candidates.Where(item => !item.IsLeft).ToArray(), item => item.Device.ProfileLinkId,
+                    out left, out right))
+                preferred = left.Generation < right.Generation ? left : right;
+            else if (preferred == null) left = right = null;
             if (left == null || right == null) return count;
             try
             {
@@ -169,6 +179,8 @@ public partial class ControlService
                 try { legacyJoyConPairStore.Remember(left.Device.ProfileLinkId, right.Device.ProfileLinkId, preferred.IsLeft); }
                 catch (Exception exception) { LogDebug($"Joy-Cons were linked for this session, but the link could not be saved: {exception.Message}", true); }
             }
+            legacyAutoPairSuppression.Lift(preferred.IsLeft ? preferred.Device.ProfileLinkId : other.Device.ProfileLinkId,
+                preferred.IsLeft ? other.Device.ProfileLinkId : preferred.Device.ProfileLinkId);
             NintendoJoyConTopologyChanged?.Invoke(this, EventArgs.Empty);
         }
         return result;
@@ -219,7 +231,8 @@ public partial class ControlService
 
     private void RemoveLegacyJoyConConnection(DS4Device device)
     {
-        if (device is not JoyConDevice) return;
+        if (device is not JoyConDevice removedJoyCon) return;
+        if (removedJoyCon.ProfileConnection is { } removedConnection) joyConGestures.Forget(removedConnection.Generation);
         var survivor = legacyJoyConLinks.Remove(device, retained =>
         {
             try { ReleaseLegacyJoyConLogicalState(retained); }

@@ -95,6 +95,8 @@ internal sealed class LegacyJoyConProfileProjection : ILegacyJoyConProfileProjec
             byte y = half == null ? (byte)128 : leftPresent ? half.LY : half.RY;
             // Raw legacy Y already points down. Equivalent to SDL's mini-left
             // (-physicalY,-physicalX) and mini-right (physicalY,physicalX).
+            // Left (counter-clockwise turn): pushing away from the player is the
+            // stick's own +X. Right (clockwise turn): away is the stick's own -X.
             destination.LX = leftPresent ? y : NegateAxis(y);
             destination.LY = leftPresent ? NegateAxis(x) : x;
         }
@@ -264,24 +266,36 @@ internal sealed class LegacyJoyConProfileProjection : ILegacyJoyConProfileProjec
         return buttons;
     }
 
-    private static Switch2JoyConProfileButton ToHorizontal(Switch2JoyConProfileButton raw, bool left)
+    internal static Switch2JoyConProfileButton ToHorizontal(Switch2JoyConProfileButton raw, bool left)
     {
         Switch2JoyConProfileButton result = raw & (Switch2JoyConProfileButton.LeftRailSL | Switch2JoyConProfileButton.LeftRailSR |
             Switch2JoyConProfileButton.RightRailSL | Switch2JoyConProfileButton.RightRailSR);
+        // Face buttons are positional in the player's frame. Upright, x is right
+        // and y is up. A left Joy-Con has its rail on its right edge, so holding
+        // it rail-away is a counter-clockwise quarter turn, (x,y) -> (-y,x):
+        // arrow Right ends up on top, Down on the right, Left at the bottom and
+        // Up on the left (and the stick, upright top, lands on the player's left).
+        // A right Joy-Con has its rail on its left edge, so it turns clockwise,
+        // (x,y) -> (y,-x): Y (upright left) ends up on top, X (top) on the right,
+        // A (right) at the bottom and B (bottom) on the left (stick again left).
+        // The stick uses the same two rotations; see TryApply.
         if (left)
         {
-            Add(ref result, Has(raw, Switch2JoyConProfileButton.DpadDown), Switch2JoyConProfileButton.FaceWest);
-            Add(ref result, Has(raw, Switch2JoyConProfileButton.DpadUp), Switch2JoyConProfileButton.FaceNorth);
-            Add(ref result, Has(raw, Switch2JoyConProfileButton.DpadRight), Switch2JoyConProfileButton.FaceSouth);
-            Add(ref result, Has(raw, Switch2JoyConProfileButton.DpadLeft), Switch2JoyConProfileButton.FaceEast);
+            Add(ref result, Has(raw, Switch2JoyConProfileButton.DpadRight), Switch2JoyConProfileButton.FaceNorth);
+            Add(ref result, Has(raw, Switch2JoyConProfileButton.DpadDown), Switch2JoyConProfileButton.FaceEast);
+            Add(ref result, Has(raw, Switch2JoyConProfileButton.DpadLeft), Switch2JoyConProfileButton.FaceSouth);
+            Add(ref result, Has(raw, Switch2JoyConProfileButton.DpadUp), Switch2JoyConProfileButton.FaceWest);
             Add(ref result, Has(raw, Switch2JoyConProfileButton.Back), Switch2JoyConProfileButton.Start);
             Add(ref result, Has(raw, Switch2JoyConProfileButton.Capture), Switch2JoyConProfileButton.Guide);
             Add(ref result, Has(raw, Switch2JoyConProfileButton.LeftStick), Switch2JoyConProfileButton.LeftStick);
         }
         else
         {
-            result |= raw & (Switch2JoyConProfileButton.FaceWest | Switch2JoyConProfileButton.FaceNorth |
-                Switch2JoyConProfileButton.FaceSouth | Switch2JoyConProfileButton.FaceEast | Switch2JoyConProfileButton.Start | Switch2JoyConProfileButton.Guide);
+            result |= raw & (Switch2JoyConProfileButton.Start | Switch2JoyConProfileButton.Guide);
+            Add(ref result, Has(raw, Switch2JoyConProfileButton.FaceWest), Switch2JoyConProfileButton.FaceNorth);
+            Add(ref result, Has(raw, Switch2JoyConProfileButton.FaceNorth), Switch2JoyConProfileButton.FaceEast);
+            Add(ref result, Has(raw, Switch2JoyConProfileButton.FaceEast), Switch2JoyConProfileButton.FaceSouth);
+            Add(ref result, Has(raw, Switch2JoyConProfileButton.FaceSouth), Switch2JoyConProfileButton.FaceWest);
             Add(ref result, Has(raw, Switch2JoyConProfileButton.RightStick), Switch2JoyConProfileButton.LeftStick);
         }
         Add(ref result, Has(raw, left ? Switch2JoyConProfileButton.LeftRailSL : Switch2JoyConProfileButton.RightRailSL), Switch2JoyConProfileButton.LeftShoulder);

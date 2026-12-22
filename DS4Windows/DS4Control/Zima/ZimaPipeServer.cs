@@ -56,6 +56,7 @@ namespace DS4WinWPF.DS4Control.Zima
         private readonly object dropLock = new();
         private volatile bool runningDirty;
         private volatile bool profilesDirty;
+        private volatile bool controllersDirty;
 
         private string lastControllers = string.Empty;
         private string lastSlots = string.Empty;
@@ -87,6 +88,8 @@ namespace DS4WinWPF.DS4Control.Zima
             AppLogger.GuiLog += OnGuiLog;
             service.RunningChanged += OnRunningChanged;
             service.RemovedController += OnControllerRemoved;
+            service.NintendoJoyConTopologyChanged += OnJoyConTopologyChanged;
+            service.JoyConGesture += OnJoyConGesture;
 
             acceptThread = new Thread(() => AcceptLoopAsync().GetAwaiter().GetResult())
             {
@@ -111,6 +114,8 @@ namespace DS4WinWPF.DS4Control.Zima
             AppLogger.GuiLog -= OnGuiLog;
             service.RunningChanged -= OnRunningChanged;
             service.RemovedController -= OnControllerRemoved;
+            service.NintendoJoyConTopologyChanged -= OnJoyConTopologyChanged;
+            service.JoyConGesture -= OnJoyConGesture;
             try { cts.Cancel(); } catch (ObjectDisposedException) { }
             Session current;
             lock (sessionLock)
@@ -140,6 +145,19 @@ namespace DS4WinWPF.DS4Control.Zima
         }
 
         private void OnRunningChanged(object sender, EventArgs e) => runningDirty = true;
+
+        // The pump emits a fresh `controllers` event on its next pass.
+        private void OnJoyConTopologyChanged(object sender, EventArgs e) => controllersDirty = true;
+
+        private void OnJoyConGesture(string kind, int[] indices)
+        {
+            controllersDirty = true;
+            Session s = Volatile.Read(ref active);
+            if (s != null && s.Handshaken)
+            {
+                s.Enqueue(s.Events, ZimaProtocol.BuildJoyConGesture(kind, indices).ToJsonString());
+            }
+        }
 
         private void OnControllerRemoved(ControlService sender, DS4Device device, int index)
         {
@@ -444,7 +462,9 @@ namespace DS4WinWPF.DS4Control.Zima
             }
             catch (ZimaException ex)
             {
-                Reply(s, ZimaProtocol.Err(id, ex.Code, ex.Message));
+                Reply(s, ex.Candidates != null
+                    ? ZimaProtocol.ErrWithCandidates(id, ex.Code, ex.Message, ex.Candidates)
+                    : ZimaProtocol.Err(id, ex.Code, ex.Message));
             }
             catch (Exception ex)
             {
@@ -614,8 +634,52 @@ namespace DS4WinWPF.DS4Control.Zima
                 case "controller.identify":
                 {
                     int index = RequireIndex(request);
-                    RequireDevice(index);
-                    Identify(index);
+                    DS4Device device = RequireDevice(index);
+                    Identify(index, device);
+                    return null;
+                }
+
+                case "joycon.link":
+                {
+                    int index = RequireIndex(request);
+                    int? partner = null;
+                    if (request["partner"] != null)
+                    {
+                        if (!TryInt(request["partner"], out int partnerIndex) ||
+                            partnerIndex < 0 || partnerIndex >= ControlService.CURRENT_DS4_CONTROLLER_LIMIT)
+                        {
+                            throw new ZimaException("badindex", "Partner index out of range.");
+                        }
+
+                        partner = partnerIndex;
+                    }
+
+                    JoyConRequestResult result = await service.LinkJoyConRequestAsync(index, partner).ConfigureAwait(false);
+                    controllersDirty = true;
+                    ThrowIfFailed(result);
+                    return null;
+                }
+
+                case "joycon.unlink":
+                {
+                    JoyConRequestResult result = await service.UnlinkJoyConRequestAsync(RequireIndex(request)).ConfigureAwait(false);
+                    controllersDirty = true;
+                    ThrowIfFailed(result);
+                    return null;
+                }
+
+                case "joycon.setHold":
+                {
+                    int index = RequireIndex(request);
+                    string hold = RequireString(request, "hold");
+                    if (!ZimaProtocol.TryParseHold(hold, out _))
+                    {
+                        throw new ZimaException("badvalue", "'hold' must be Vertical or Horizontal.");
+                    }
+
+                    JoyConRequestResult result = await Task.Run(() => service.SetJoyConHold(index, hold)).ConfigureAwait(false);
+                    controllersDirty = true;
+                    ThrowIfFailed(result);
                     return null;
                 }
 
@@ -629,6 +693,11 @@ namespace DS4WinWPF.DS4Control.Zima
                 default:
                     throw new ZimaException("unknown", $"Unknown message type '{type}'.");
             }
+        }
+
+        private static void ThrowIfFailed(JoyConRequestResult result)
+        {
+            if (!result.Succeeded) throw new ZimaException(result.Code, result.Message, result.Candidates);
         }
 
         private static void DisconnectController(DS4Device device)
@@ -653,13 +722,16 @@ namespace DS4WinWPF.DS4Control.Zima
             }
         }
 
-        private void Identify(int index)
+        private void Identify(int index, DS4Device device)
         {
             Task flash = Task.Run(async () =>
             {
+                // Joy-Cons also blink their player lights, then restore them.
+                Task lights = service.FlashJoyConPlayerLightsAsync(device);
                 service.setRumble(0xFF, 0xFF, index);
                 await Task.Delay(300).ConfigureAwait(false);
                 service.setRumble(0, 0, index);
+                if (lights != null) await lights.ConfigureAwait(false);
             });
             Util.LogAssistBackgroundTask(flash);
         }
@@ -781,7 +853,7 @@ namespace DS4WinWPF.DS4Control.Zima
 
         // ---- State builders ----------------------------------------------------
 
-        private JsonObject BuildController(int index, DS4Device d)
+        private JsonObject BuildController(int index, DS4Device d, NintendoJoyConCandidate[] joyConCandidates)
         {
             OutSlotDevice[] slots = service.OutputslotMan.OutputSlots;
             int? outputSlot = null;
@@ -824,6 +896,19 @@ namespace DS4WinWPF.DS4Control.Zima
                 ["color"] = color,
                 ["pairedWith"] = null,
             };
+
+            JoyConLinkView joyCon = service.DescribeJoyCon(index, d, joyConCandidates);
+            if (joyCon != null)
+            {
+                if (joyCon.Linked && !joyCon.Owner)
+                {
+                    // The owner carries the pair's profile and virtual pad.
+                    obj["profile"] = string.Empty;
+                }
+
+                obj["joyCon"] = ZimaProtocol.BuildJoyCon(joyCon);
+            }
+
             return obj;
         }
 
@@ -831,13 +916,16 @@ namespace DS4WinWPF.DS4Control.Zima
         {
             JsonArray array = new();
             DS4Device[] devices = service.DS4Controllers;
+            NintendoJoyConCandidate[] joyConCandidates;
+            try { joyConCandidates = service.GetNintendoJoyConPairCandidates(); }
+            catch (Exception) { joyConCandidates = Array.Empty<NintendoJoyConCandidate>(); }
             for (int i = 0; i < ControlService.CURRENT_DS4_CONTROLLER_LIMIT && i < devices.Length; i++)
             {
                 DS4Device device = Volatile.Read(ref devices[i]);
                 if (device == null || device.IsRemoving) continue;
                 try
                 {
-                    array.Add(BuildController(i, device));
+                    array.Add(BuildController(i, device, joyConCandidates));
                 }
                 catch (Exception)
                 {
@@ -938,8 +1026,9 @@ namespace DS4WinWPF.DS4Control.Zima
 
                     long now = clock.ElapsedMilliseconds;
                     SampleInputs(s, now);
-                    if (now >= nextDiff || profilesDirty)
+                    if (now >= nextDiff || profilesDirty || controllersDirty)
                     {
+                        controllersDirty = false;
                         nextDiff = now + DiffIntervalMs;
                         PublishChanges(s);
                     }

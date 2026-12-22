@@ -658,14 +658,14 @@ public class Switch2JoyConProfileInputTests
                 nameof(DS4State.Capture)),
             (1u << 13, Switch2JoyConProfileButton.Guide,
                 nameof(DS4State.PS)),
-            (1u << 16, Switch2JoyConProfileButton.FaceWest,
-                nameof(DS4State.Square)),
-            (1u << 17, Switch2JoyConProfileButton.FaceNorth,
-                nameof(DS4State.Triangle)),
-            (1u << 18, Switch2JoyConProfileButton.FaceSouth,
-                nameof(DS4State.Cross)),
-            (1u << 19, Switch2JoyConProfileButton.FaceEast,
+            (1u << 16, Switch2JoyConProfileButton.FaceEast,
                 nameof(DS4State.Circle)),
+            (1u << 17, Switch2JoyConProfileButton.FaceWest,
+                nameof(DS4State.Square)),
+            (1u << 18, Switch2JoyConProfileButton.FaceNorth,
+                nameof(DS4State.Triangle)),
+            (1u << 19, Switch2JoyConProfileButton.FaceSouth,
+                nameof(DS4State.Cross)),
             (1u << 20, Switch2JoyConProfileButton.RightShoulder,
                 nameof(DS4State.R1)),
             (1u << 21, Switch2JoyConProfileButton.LeftShoulder,
@@ -697,14 +697,14 @@ public class Switch2JoyConProfileInputTests
         var mappings = new (uint Raw,
             Switch2JoyConProfileButton Semantic, string Legacy)[]
         {
-            (1u << 0, Switch2JoyConProfileButton.FaceWest,
-                nameof(DS4State.Square)),
-            (1u << 1, Switch2JoyConProfileButton.FaceNorth,
+            (1u << 0, Switch2JoyConProfileButton.FaceNorth,
                 nameof(DS4State.Triangle)),
-            (1u << 2, Switch2JoyConProfileButton.FaceSouth,
-                nameof(DS4State.Cross)),
-            (1u << 3, Switch2JoyConProfileButton.FaceEast,
+            (1u << 1, Switch2JoyConProfileButton.FaceEast,
                 nameof(DS4State.Circle)),
+            (1u << 2, Switch2JoyConProfileButton.FaceWest,
+                nameof(DS4State.Square)),
+            (1u << 3, Switch2JoyConProfileButton.FaceSouth,
+                nameof(DS4State.Cross)),
             (1u << 4, Switch2JoyConProfileButton.RightShoulder,
                 nameof(DS4State.R1)),
             (1u << 5, Switch2JoyConProfileButton.LeftShoulder,
@@ -844,7 +844,7 @@ public class Switch2JoyConProfileInputTests
         Assert.IsTrue((vertical.Buttons &
             Switch2JoyConProfileButton.DpadDown) != 0);
         Assert.IsTrue((horizontal.Buttons &
-            Switch2JoyConProfileButton.FaceWest) != 0);
+            Switch2JoyConProfileButton.FaceEast) != 0);
         Assert.AreEqual(11u, next.LastLeftCounter);
 
         Switch2CanonicalInputFrame replay = CreateCommonFrame(descriptor,

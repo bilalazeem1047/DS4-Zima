@@ -541,7 +541,7 @@ namespace DS4Windows
     public class JoyConDeviceOptions
     {
         public const bool DEFAULT_ENABLE = false;
-        public const bool DEFAULT_AUTOMATIC_PAIRING = false;
+        public const bool DEFAULT_AUTOMATIC_PAIRING = true; // DS4 Zima: Joy-Cons join automatically unless the user chooses manual
         private bool enabled = DEFAULT_ENABLE;
         public bool Enabled
         {

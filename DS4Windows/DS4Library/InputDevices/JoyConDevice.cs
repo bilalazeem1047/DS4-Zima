@@ -1293,6 +1293,31 @@ namespace DS4Windows.InputDevices
             return null;
         }
 
+        /// <summary>
+        /// Identify: blinks the four player lights, then restores this
+        /// Joy-Con's normal slot pattern. Subcommand 0x30 is write-only here
+        /// (no response wait) so the physical reader keeps sole read ownership.
+        /// </summary>
+        internal async System.Threading.Tasks.Task FlashPlayerLightsAsync()
+        {
+            if (IsRemoved || IsRemoving || hDevice == null) return;
+            try
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    Subcommand(0x30, new byte[] { 0x0F }, 1);
+                    await System.Threading.Tasks.Task.Delay(120).ConfigureAwait(false);
+                    Subcommand(0x30, new byte[] { 0x00 }, 1);
+                    await System.Threading.Tasks.Task.Delay(120).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                if (!IsRemoved && !IsRemoving && hDevice != null)
+                    Subcommand(0x30, new byte[] { deviceSlotMask }, 1);
+            }
+        }
+
         internal static bool MatchesCalibrationReply(ReadOnlySpan<byte> report, ReadOnlySpan<byte> request) =>
             request.Length == 5 && report.Length >= 20 + request[4] &&
             report[0] == 0x21 && (report[13] & 0x80) != 0 && report[14] == SwitchProSubCmd.SPI_FLASH_READ &&

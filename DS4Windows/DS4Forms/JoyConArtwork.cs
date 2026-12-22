@@ -156,10 +156,10 @@ namespace DS4WinWPF.DS4Forms
                 Button(horizontal ? DS4Controls.Switch2JoyConLeftPaddle1 : DS4Controls.L1, "L");
                 Button(horizontal ? DS4Controls.Switch2JoyConLeftPaddle2 : DS4Controls.L2, "ZL");
                 // These follow MapMiniLeftButtons' pinned raw-button identities.
-                Button(horizontal ? Face(north: true) : DS4Controls.DpadUp, "Up");
-                Button(horizontal ? Face(south: true) : DS4Controls.DpadRight, "Right");
-                Button(horizontal ? Face(west: true) : DS4Controls.DpadDown, "Down");
-                Button(horizontal ? Face(east: true) : DS4Controls.DpadLeft, "Left");
+                Button(horizontal ? Face(west: true) : DS4Controls.DpadUp, "Up");
+                Button(horizontal ? Face(north: true) : DS4Controls.DpadRight, "Right");
+                Button(horizontal ? Face(east: true) : DS4Controls.DpadDown, "Down");
+                Button(horizontal ? Face(south: true) : DS4Controls.DpadLeft, "Left");
             }
             if (view is JoyConView.Pair or JoyConView.UprightRight or JoyConView.SidewaysRight)
             {
@@ -167,8 +167,11 @@ namespace DS4WinWPF.DS4Forms
                 Button(DS4Controls.PS, "Home");
                 Button(horizontal ? DS4Controls.Switch2JoyConRightPaddle1 : DS4Controls.R1, "R");
                 Button(horizontal ? DS4Controls.Switch2JoyConRightPaddle2 : DS4Controls.R2, "ZR");
-                Button(Face(north: true), "X"); Button(Face(east: true), "A");
-                Button(Face(south: true), "B"); Button(Face(west: true), "Y");
+                // Sideways, each button takes the position it physically lands on.
+                Button(horizontal ? Face(east: true) : Face(north: true), "X");
+                Button(horizontal ? Face(south: true) : Face(east: true), "A");
+                Button(horizontal ? Face(west: true) : Face(south: true), "B");
+                Button(horizontal ? Face(north: true) : Face(west: true), "Y");
                 Button(DS4Controls.Switch2C, "C");
             }
             if (horizontal)

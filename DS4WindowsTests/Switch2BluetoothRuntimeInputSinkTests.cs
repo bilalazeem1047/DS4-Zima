@@ -499,7 +499,7 @@ public class Switch2BluetoothRuntimeInputSinkTests
                 timestamp: 20, buttons: 1u << 16));
             state = runtime.getRawCurrentState();
             Assert.IsFalse(state.DpadDown);
-            Assert.IsTrue(state.Square);
+            Assert.IsTrue(state.Circle);
             Assert.AreEqual(
                 Switch2JoyConProfileMode.StandaloneHorizontalLeft,
                 state.Switch2JoyConRawInputStatus.Mode);
@@ -562,7 +562,7 @@ public class Switch2BluetoothRuntimeInputSinkTests
                 Switch2JoyConHoldMode.Vertical;
             sink.PublishJoyCon(Frame(descriptor, counter: 1,
                 timestamp: 10, buttons: 1u << 16));
-            Assert.IsTrue(runtime.getRawCurrentState().Square,
+            Assert.IsTrue(runtime.getRawCurrentState().Circle,
                 "The persisted horizontal override must win the vertical profile default.");
 
             Assert.IsTrue(runtime.TrySetStandaloneJoyConHoldMode(
@@ -575,7 +575,7 @@ public class Switch2BluetoothRuntimeInputSinkTests
             DS4State state = runtime.getRawCurrentState();
             Assert.IsTrue(state.DpadDown,
                 "The live vertical override must be visible on the next report.");
-            Assert.IsFalse(state.Square);
+            Assert.IsFalse(state.Circle);
             Assert.AreEqual(Switch2JoyConProfileMode.StandaloneVerticalLeft,
                 state.Switch2JoyConRawInputStatus.Mode);
             Assert.AreEqual(2L, sink.PublishedCount);

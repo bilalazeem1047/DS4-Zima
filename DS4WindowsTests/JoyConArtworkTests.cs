@@ -103,10 +103,10 @@ public sealed class JoyConArtworkTests
             var transform = new MatrixTransform(JoyConArtwork.ViewTransform(view));
             void At(DS4Controls c, string physical) => Assert.AreEqual(
                 transform.TransformBounds(JoyConArtwork.Buttons[physical]), Find(c));
-            At(DS4Controls.Triangle, left ? "Up" : "X");
-            At(DS4Controls.Cross, left ? "Right" : "B");
-            At(DS4Controls.Square, left ? "Down" : "Y");
-            At(DS4Controls.Circle, left ? "Left" : "A");
+            At(DS4Controls.Triangle, left ? "Right" : "Y");
+            At(DS4Controls.Cross, left ? "Left" : "A");
+            At(DS4Controls.Square, left ? "Up" : "B");
+            At(DS4Controls.Circle, left ? "Down" : "X");
             At(DS4Controls.Options, left ? "Minus" : "Plus");
             At(DS4Controls.PS, left ? "Capture" : "Home");
             At(left ? DS4Controls.Switch2JoyConLeftPaddle1 : DS4Controls.Switch2JoyConRightPaddle1,

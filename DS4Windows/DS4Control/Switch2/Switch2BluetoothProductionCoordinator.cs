@@ -141,6 +141,11 @@ internal sealed partial class Switch2BluetoothProductionCoordinator
     private readonly ISwitch2JoyConPairCatalog pairCatalog;
     private readonly Switch2JoyConPairAssociationService pairAssociation;
     private readonly Func<bool> automaticPairingEnabled;
+    // Explicit link/unlink requests work in automatic mode too: while one is
+    // running, automatic pairing reads as off so the manual action is not
+    // refused or immediately re-joined.
+    private int manualPairingActionDepth;
+    private readonly JoyConAutoPairSuppression<Switch2PersistentPeerId> autoPairSuppression = new();
     private readonly Func<bool> gameCubeEnabled;
     private readonly Func<bool, bool, bool> gameCubeDetected;
     private readonly Dictionary<Switch2BluetoothPeerToken, Switch2BluetoothCandidateObservation>
@@ -591,6 +596,7 @@ internal sealed partial class Switch2BluetoothProductionCoordinator
                 RemovePendingNoLock(right);
                 pairRecords = AppendPairRecord(pairRecords, record);
             }
+            autoPairSuppression.Lift(left.PeerId, right.PeerId);
             return await ActivateJoinedAsync(left, right, record,
                 linked.Token, preferredCandidateId).ConfigureAwait(false);
         }
@@ -1432,20 +1438,8 @@ internal sealed partial class Switch2BluetoothProductionCoordinator
             pendingJoyCons.Add(pending.PeerId, pending);
             joyConPairCandidates.Add(pending.CandidateId, pending.PeerId);
 
-            if (IsAutomaticPairingEnabled())
-            {
-                if (TryClaimAutomaticPairNoLock(out matchedLeft,
-                        out matchedRight, out matchedRecord))
-                {
-                    automaticMatch = true;
-                    return true;
-                }
-                // Automatic mode is intentionally arrival-based. Do not let
-                // an older explicit record pin surviving halves back to a
-                // historical partner while magnet pairing is enabled.
-                return false;
-            }
-
+            // Saved pairs (explicit links, including manual links made in
+            // automatic mode) come first; unlinking deletes the record.
             foreach (Switch2JoyConPairRecord record in pairRecords)
             {
                 if (!pendingJoyCons.TryGetValue(record.LeftPeerId,
@@ -1463,6 +1457,14 @@ internal sealed partial class Switch2BluetoothProductionCoordinator
                 matchedLeft = left;
                 matchedRight = right;
                 matchedRecord = record;
+                return true;
+            }
+
+            if (IsAutomaticPairingEnabled() &&
+                TryClaimAutomaticPairNoLock(out matchedLeft,
+                    out matchedRight, out matchedRecord))
+            {
+                automaticMatch = true;
                 return true;
             }
             return false;
@@ -1497,9 +1499,22 @@ internal sealed partial class Switch2BluetoothProductionCoordinator
         {
             Array.Resize(ref candidates, index);
         }
-        if (!Switch2JoyConAutomaticPairingPolicy.
-                TrySelectOldestCompatiblePair(candidates,
-                    out int leftCandidateId, out int rightCandidateId) ||
+        // Oldest compatible left/right, skipping pairs the user explicitly unlinked.
+        var lefts = new List<Switch2JoyConPairCandidate>();
+        var rights = new List<Switch2JoyConPairCandidate>();
+        foreach (var c in candidates)
+        {
+            if (c.Id <= 0 || c.ArrivalOrdinal == 0) continue;
+            if (c.Model == Switch2ControllerModel.JoyCon2Left) lefts.Add(c);
+            else if (c.Model == Switch2ControllerModel.JoyCon2Right) rights.Add(c);
+        }
+        lefts.Sort(static (x, y) => x.ArrivalOrdinal.CompareTo(y.ArrivalOrdinal));
+        rights.Sort(static (x, y) => x.ArrivalOrdinal.CompareTo(y.ArrivalOrdinal));
+        int leftCandidateId = 0, rightCandidateId = 0;
+        bool selected = autoPairSuppression.TrySelect(lefts, rights,
+            c => joyConPairCandidates[c.Id], out var chosenLeft, out var chosenRight);
+        if (selected) { leftCandidateId = chosenLeft.Id; rightCandidateId = chosenRight.Id; }
+        if (!selected ||
             !joyConPairCandidates.TryGetValue(leftCandidateId,
                 out Switch2PersistentPeerId leftPeerId) ||
             !joyConPairCandidates.TryGetValue(rightCandidateId,
@@ -1936,8 +1951,27 @@ internal sealed partial class Switch2BluetoothProductionCoordinator
         return nextJoyConArrivalOrdinal;
     }
 
+    /// <summary>Scope in which automatic pairing is treated as off (explicit link/unlink).</summary>
+    internal IDisposable BeginManualPairingAction()
+    {
+        Interlocked.Increment(ref manualPairingActionDepth);
+        return new ManualPairingScope(this);
+    }
+
+    private sealed class ManualPairingScope : IDisposable
+    {
+        private Switch2BluetoothProductionCoordinator owner;
+        internal ManualPairingScope(Switch2BluetoothProductionCoordinator owner) { this.owner = owner; }
+        public void Dispose()
+        {
+            var current = Interlocked.Exchange(ref owner, null);
+            if (current != null) Interlocked.Decrement(ref current.manualPairingActionDepth);
+        }
+    }
+
     private bool IsAutomaticPairingEnabled()
     {
+        if (Volatile.Read(ref manualPairingActionDepth) > 0) return false;
         try
         {
             return automaticPairingEnabled?.Invoke() == true;

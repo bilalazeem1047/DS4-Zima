@@ -1061,6 +1061,8 @@ public static class Switch2JoyConProfileInputMapper
     private static Switch2JoyConProfileButton MapMiniLeftButtons(uint raw)
     {
         Switch2JoyConProfileButton buttons = 0;
+        // Positional while held sideways (counter-clockwise quarter turn):
+        // arrow Down->east, Up->west, Right->north, Left->south.
         Add(ref buttons, raw, 1u << 8, Switch2JoyConProfileButton.Start);
         Add(ref buttons, raw, 1u << 11,
             Switch2JoyConProfileButton.LeftStick);
@@ -1068,13 +1070,13 @@ public static class Switch2JoyConProfileInputMapper
         Add(ref buttons, raw, 1u << 12,
             Switch2JoyConProfileButton.Capture);
         Add(ref buttons, raw, 1u << 16,
-            Switch2JoyConProfileButton.FaceWest);
-        Add(ref buttons, raw, 1u << 17,
-            Switch2JoyConProfileButton.FaceNorth);
-        Add(ref buttons, raw, 1u << 18,
-            Switch2JoyConProfileButton.FaceSouth);
-        Add(ref buttons, raw, 1u << 19,
             Switch2JoyConProfileButton.FaceEast);
+        Add(ref buttons, raw, 1u << 17,
+            Switch2JoyConProfileButton.FaceWest);
+        Add(ref buttons, raw, 1u << 18,
+            Switch2JoyConProfileButton.FaceNorth);
+        Add(ref buttons, raw, 1u << 19,
+            Switch2JoyConProfileButton.FaceSouth);
         Add(ref buttons, raw, 1u << 20,
             Switch2JoyConProfileButton.RightShoulder);
         Add(ref buttons, raw, 1u << 21,
@@ -1089,14 +1091,16 @@ public static class Switch2JoyConProfileInputMapper
     private static Switch2JoyConProfileButton MapMiniRightButtons(uint raw)
     {
         Switch2JoyConProfileButton buttons = 0;
+        // Positional while held sideways (clockwise quarter turn):
+        // Y->north, X->east, B->west, A->south.
         Add(ref buttons, raw, 1u << 0,
-            Switch2JoyConProfileButton.FaceWest);
-        Add(ref buttons, raw, 1u << 1,
             Switch2JoyConProfileButton.FaceNorth);
-        Add(ref buttons, raw, 1u << 2,
-            Switch2JoyConProfileButton.FaceSouth);
-        Add(ref buttons, raw, 1u << 3,
+        Add(ref buttons, raw, 1u << 1,
             Switch2JoyConProfileButton.FaceEast);
+        Add(ref buttons, raw, 1u << 2,
+            Switch2JoyConProfileButton.FaceWest);
+        Add(ref buttons, raw, 1u << 3,
+            Switch2JoyConProfileButton.FaceSouth);
         Add(ref buttons, raw, 1u << 4,
             Switch2JoyConProfileButton.RightShoulder);
         Add(ref buttons, raw, 1u << 5,

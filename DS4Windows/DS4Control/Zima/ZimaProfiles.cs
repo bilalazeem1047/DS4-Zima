@@ -12,9 +12,17 @@ namespace DS4WinWPF.DS4Control.Zima
     {
         internal string Code { get; }
 
+        /// <summary>Controller indices offered with an <c>ambiguous</c> error; otherwise null.</summary>
+        internal int[] Candidates { get; }
+
         internal ZimaException(string code, string message) : base(message)
         {
             Code = code;
+        }
+
+        internal ZimaException(string code, string message, int[] candidates) : this(code, message)
+        {
+            Candidates = candidates;
         }
     }
 

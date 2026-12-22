@@ -62,7 +62,11 @@ public sealed class LegacyJoyConProfileProjectionTests
         Assert.AreEqual((byte)(leftSide ? 36 : 220), output.LY);
         Assert.AreEqual((byte)128, output.RX);
         Assert.AreEqual((byte)128, output.RY);
-        Assert.IsTrue(output.L1 && output.Cross);
+        Assert.IsTrue(output.L1);
+        // Left: arrow Right is on top when sideways. Right: B is on the left.
+        Assert.IsTrue(leftSide ? output.Triangle : output.Square);
+        Assert.IsFalse(output.Cross || output.Circle);
+        Assert.IsFalse(output.DpadUp || output.DpadDown || output.DpadLeft || output.DpadRight);
         Assert.IsFalse(output.R1);
         Assert.AreEqual((byte)0, output.L2);
         Assert.AreEqual((byte)0, output.R2);
@@ -70,6 +74,45 @@ public sealed class LegacyJoyConProfileProjectionTests
         Assert.IsTrue(NintendoProfileInput.TryReadButton(output, leftSide ? DS4Controls.Switch2JoyConLeftPaddle2 : DS4Controls.Switch2JoyConRightPaddle2));
         if (leftSide) Assert.IsTrue(output.PS, "Sideways Capture keeps the established mini-controller Guide mapping.");
         else Assert.IsTrue(output.L3);
+    }
+
+    // Physical button (left: arrows; right: A/B/X/Y) and the position it has
+    // once the Joy-Con is held sideways, which decides the virtual button.
+    [TestMethod]
+    [DataRow(true, "DpadRight", "Triangle")]
+    [DataRow(true, "DpadDown", "Circle")]
+    [DataRow(true, "DpadLeft", "Cross")]
+    [DataRow(true, "DpadUp", "Square")]
+    [DataRow(false, "Square", "Triangle")] // Y
+    [DataRow(false, "Triangle", "Circle")] // X
+    [DataRow(false, "Circle", "Cross")] // A
+    [DataRow(false, "Cross", "Square")] // B
+    public void SidewaysFaceButtonsMapByPosition(bool leftSide, string physical, string expected)
+    {
+        Global.Switch2JoyConStandaloneHoldMode[Slot] = Switch2JoyConHoldMode.Horizontal;
+        DS4State half = Half(leftSide, 100), output = new();
+        typeof(DS4State).GetField(physical).SetValue(half, true);
+        Assert.IsTrue(new LegacyJoyConProfileProjection().TryApply(Input(leftSide ? half : null, leftSide ? null : half), output));
+        foreach (string name in new[] { "Triangle", "Circle", "Cross", "Square", "DpadUp", "DpadDown", "DpadLeft", "DpadRight" })
+            Assert.AreEqual(name == expected, (bool)typeof(DS4State).GetField(name).GetValue(output), name);
+    }
+
+    // Raw bytes are upright (0 = left/up). "Away" and "right" are as the player sees it sideways.
+    [TestMethod]
+    [DataRow(true, 255, 128, 128, 1)] // left, push away: stick's own right
+    [DataRow(true, 128, 255, 255, 128)] // left, push right: stick's own down
+    [DataRow(false, 0, 128, 128, 0)] // right, push away: stick's own left
+    [DataRow(false, 128, 0, 255, 128)] // right, push right: stick's own up
+    public void SidewaysStickRotatesPerSide(bool leftSide, int rawX, int rawY, int outX, int outY)
+    {
+        Global.Switch2JoyConStandaloneHoldMode[Slot] = Switch2JoyConHoldMode.Horizontal;
+        DS4State half = Half(leftSide, 100), output = new();
+        if (leftSide) { half.LX = (byte)rawX; half.LY = (byte)rawY; }
+        else { half.RX = (byte)rawX; half.RY = (byte)rawY; }
+        Assert.IsTrue(new LegacyJoyConProfileProjection().TryApply(Input(leftSide ? half : null, leftSide ? null : half), output));
+        // NegateAxis mirrors around 128: 255 -> 1, and 0 saturates at 255.
+        Assert.AreEqual((byte)outX, output.LX);
+        Assert.AreEqual((byte)outY, output.LY);
     }
 
     [TestMethod]

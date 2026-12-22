@@ -6058,7 +6058,9 @@ namespace DS4Windows
         {
             if (device is InputDevices.JoyConDevice { ProfileConnection: { } connection })
             {
-                legacyJoyConLinks.TryPublish(connection, device.GetRawCurrentStateRef(),
+                var rawState = device.GetRawCurrentStateRef();
+                ObserveJoyConGesture(connection, rawState);
+                legacyJoyConLinks.TryPublish(connection, rawState,
                     Stopwatch.GetTimestamp(), Stopwatch.Frequency);
                 return;
             }

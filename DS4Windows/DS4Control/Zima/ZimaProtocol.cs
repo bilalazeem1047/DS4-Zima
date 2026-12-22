@@ -185,6 +185,53 @@ namespace DS4WinWPF.DS4Control.Zima
             return result;
         }
 
+        // ---- v1.1: Joy-Con link / unlink ------------------------------------
+
+        /// <summary>The Controller.joyCon object (docs/zima/api.md, v1.1).</summary>
+        internal static JsonObject BuildJoyCon(JoyConLinkView view) => new()
+        {
+            ["side"] = view.Side,
+            ["linked"] = view.Linked,
+            ["partner"] = view.Partner.HasValue ? JsonValue.Create(view.Partner.Value) : null,
+            ["owner"] = view.Owner,
+            ["canLink"] = view.CanLink,
+            ["hold"] = view.Hold,
+            ["generation"] = view.Generation,
+        };
+
+        /// <summary><c>joyconGesture</c> event.</summary>
+        internal static JsonObject BuildJoyConGesture(string kind, System.Collections.Generic.IEnumerable<int> indices)
+        {
+            JsonArray array = new();
+            foreach (int index in indices) array.Add(index);
+            return new JsonObject { ["t"] = "joyconGesture", ["kind"] = kind, ["indices"] = array };
+        }
+
+        /// <summary>Setting value for <c>joyConPairing</c>.</summary>
+        internal static string JoyConPairingName(bool automatic) => automatic ? "auto" : "manual";
+
+        internal static bool TryParseJoyConPairing(string name, out bool automatic)
+        {
+            automatic = name == "auto";
+            return name == "auto" || name == "manual";
+        }
+
+        internal static bool TryParseHold(string name, out bool horizontal)
+        {
+            horizontal = name == "Horizontal";
+            return name == "Horizontal" || name == "Vertical";
+        }
+
+        /// <summary>Error reply that also lists candidate controller indices (<c>ambiguous</c>).</summary>
+        internal static JsonObject ErrWithCandidates(uint? id, string code, string msg, System.Collections.Generic.IEnumerable<int> candidates)
+        {
+            JsonObject result = Err(id, code, msg);
+            JsonArray array = new();
+            foreach (int index in candidates) array.Add(index);
+            result["candidates"] = array;
+            return result;
+        }
+
         internal static JsonObject Err(uint? id, string code, string msg)
         {
             JsonObject result = new() { ["t"] = "err" };

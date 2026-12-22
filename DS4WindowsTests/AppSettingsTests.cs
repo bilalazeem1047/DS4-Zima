@@ -170,8 +170,17 @@ namespace DS4WindowsTests
                 legacyReader);
             BackingStore store = new BackingStore();
             legacy.MapTo(store);
-            Assert.IsFalse(store.deviceOptions.JoyConDeviceOpts.
+            // DS4 Zima defaults automatic Joy-Con pairing on.
+            Assert.IsTrue(store.deviceOptions.JoyConDeviceOpts.
                 AutomaticPairing);
+
+            store.deviceOptions.JoyConDeviceOpts.AutomaticPairing = false;
+            AppSettingsDTO savedOff = new AppSettingsDTO();
+            savedOff.MapFrom(store);
+            using StringWriter writerOff = new StringWriter();
+            serializer.Serialize(writerOff, savedOff);
+            StringAssert.Contains(writerOff.ToString(),
+                "<AutomaticPairing>false</AutomaticPairing>");
 
             store.deviceOptions.JoyConDeviceOpts.AutomaticPairing = true;
             AppSettingsDTO saved = new AppSettingsDTO();
