@@ -11,13 +11,15 @@ import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 
-from runtime_layout import RUNTIME_FILES, validate_runtime_layout
+from runtime_layout import RUNTIME_FILES, SELF_CONTAINED_FILES, validate_runtime_layout
 
 
 REQUIRED_PUBLISH_FILES = {
     "COPYING", "LICENSE.txt", "NOTICE.txt", "AGPL-3.0.txt", "DS5-BRIDGE-NOTICE.txt",
     "DS4Windows.exe",
     *RUNTIME_FILES,
+    # Installer and portable releases stay self-contained.
+    *SELF_CONTAINED_FILES,
     "Resources/BouncyCastle.NOTICE.txt",
     "Resources/DsxTriggerEffects.NOTICE.txt",
     "xbox-one-authorized-persona.json",

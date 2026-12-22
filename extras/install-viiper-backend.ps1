@@ -108,6 +108,8 @@ $script:LegacyPortableViiperSha256 =
     "F1ECEF158F02D0BDCD1296C8D5097A281169081D0D59C1A8971592FAC78155EF"
 $script:UsbipInstallerSha256 =
     "38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a"
+$script:UsbipInstallerUrl =
+    "https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe"
 $script:UsbipExecutableSha256 =
     "817da219fa153b4b37c3bc1aa8fcc63f33e046188c57cc3dd2c60a6ef0883c56"
 $script:UsbipLibrarySha256 =
@@ -1340,7 +1342,7 @@ function Invoke-UsbipComponentAction([string]$action) {
             throw "USB/IP files are present but the supported driver is not ready. Check the setup log before retrying."
         }
         Assert-UsbipPostRebootState
-        Assert-FileSha256 $script:BundledUsbipInstallerPath $script:UsbipInstallerSha256
+        Get-PinnedUsbipInstaller $script:BundledUsbipInstallerPath
         Set-UsbipComponentState ("Restoring:" + $boot)
         $installer = Start-Process -FilePath $script:BundledUsbipInstallerPath `
             -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010" `
@@ -1386,11 +1388,47 @@ function Assert-FileSha256([string]$path, [string]$expectedHash) {
     $actualHash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     if (-not [string]::Equals($actualHash, $expectedHash,
             [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Packaged usbip-win2 installer failed SHA256 verification. " +
+        throw "The usbip-win2 installer failed SHA256 verification. " +
             "Expected $expectedHash; received $actualHash."
     }
 
     Write-SetupLog "Verified usbip-win2 installer SHA256: $actualHash" Green
+}
+
+# Packages may ship the usbip-win2 setup in extras (offline releases).
+# Otherwise it is downloaded here, only once setup really needs it. The caller
+# receives a file that matches the compiled SHA256 or an error.
+function Get-PinnedUsbipInstaller([string]$destination) {
+    if (Test-Path -LiteralPath $script:BundledUsbipInstallerPath -PathType Leaf) {
+        Assert-FileSha256 $script:BundledUsbipInstallerPath $script:UsbipInstallerSha256
+        if ($destination -ne $script:BundledUsbipInstallerPath) {
+            Copy-Item -LiteralPath $script:BundledUsbipInstallerPath `
+                -Destination $destination -Force
+        }
+    }
+    else {
+        Write-SetupLog "Downloading the usbip-win2 0.9.8.1 installer (about 25 MB)." Green
+        try {
+            [Net.ServicePointManager]::SecurityProtocol =
+                [Net.ServicePointManager]::SecurityProtocol -bor
+                [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri $script:UsbipInstallerUrl -OutFile $destination `
+                -UseBasicParsing -TimeoutSec 300
+        }
+        catch {
+            Remove-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue
+            throw "Could not download the usbip-win2 installer. Check your " +
+                "internet connection and run Install / Repair again. " +
+                $_.Exception.Message
+        }
+    }
+    try {
+        Assert-FileSha256 $destination $script:UsbipInstallerSha256
+    }
+    catch {
+        Remove-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue
+        throw
+    }
 }
 
 function Test-FileSha256([string]$path, [string]$expectedHash) {
@@ -3583,7 +3621,7 @@ try {
     Write-Host "Planned order:" -ForegroundColor Cyan
     Write-Host "  1. Install VIIPER and register both elevated startup tasks." `
         -ForegroundColor Cyan
-    Write-Host "  2. Verify or install packaged usbip-win2 0.9.8.1." `
+    Write-Host "  2. Verify or install usbip-win2 0.9.8.1." `
         -ForegroundColor Cyan
     Write-Host "  3. Verify the startup tasks remain exact and enabled." `
         -ForegroundColor Cyan
@@ -3913,21 +3951,7 @@ try {
         else {
             $usbipInstaller = Join-Path $script:TempDir `
                 "USBip-0.9.8.1-x64.exe"
-            if (-not (Test-Path -LiteralPath `
-                    $script:BundledUsbipInstallerPath -PathType Leaf)) {
-                $missingUsbipName = Split-Path -Leaf `
-                    $script:BundledUsbipInstallerPath
-                throw "The offline DS4Windows package is incomplete: " +
-                    "missing $missingUsbipName."
-            }
-            Write-SetupLog (
-                "Using the bundled usbip-win2 0.9.8.1 installer."
-            ) Green
-            Assert-FileSha256 $script:BundledUsbipInstallerPath `
-                $script:UsbipInstallerSha256
-            Copy-Item -LiteralPath $script:BundledUsbipInstallerPath `
-                -Destination $usbipInstaller -Force
-            Assert-FileSha256 $usbipInstaller $script:UsbipInstallerSha256
+            Get-PinnedUsbipInstaller $usbipInstaller
 
             Write-SetupLog "Windows may briefly restart USB hub devices." Yellow
             $installer = Start-Process -FilePath $usbipInstaller `

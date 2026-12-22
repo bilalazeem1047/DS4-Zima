@@ -11,6 +11,7 @@ mod pages;
 mod profile_name;
 mod profile_xml;
 mod protocol;
+mod runtime;
 
 use eframe::egui;
 use std::path::PathBuf;

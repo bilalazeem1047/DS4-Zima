@@ -402,6 +402,7 @@ impl App {
             (ConnState::Connected { .. }, true) => (accent_of(ui), "Core running"),
             (ConnState::Connected { .. }, false) => (WARN, "Core stopped"),
             (ConnState::Connecting | ConnState::Launching, _) => (text_faint(), "Connecting"),
+            (ConnState::NeedsRuntime, _) => (WARN, "Runtime needed"),
             _ => (DANGER_TEXT, "Core not connected"),
         };
         let out = Frame::new().fill(ROW).corner_radius(radius(R_MENU)).inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -432,6 +433,22 @@ impl App {
                     ui.add(egui::Spinner::new().color(accent_of(ui)));
                     let t = if self.model.conn == ConnState::Launching { "Starting the core" } else { "Connecting to the core" };
                     ui.label(RichText::new(t).size(TEXT_SUBTITLE).color(text_body()));
+                });
+            }
+            ConnState::NeedsRuntime => {
+                ui.label(RichText::new("Needs .NET 10 Desktop Runtime").size(TEXT_TITLE).color(Color32::WHITE));
+                ui.add_space(4.0);
+                ui.label(secondary("The core runs on Microsoft's free .NET 10 Desktop Runtime (x64). Install downloads it from Microsoft; run it, then press Retry."));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if accent_button(ui, "Install").clicked() {
+                        if let Err(e) = crate::runtime::open_installer_download() {
+                            self.say(ui.ctx(), format!("Could not open {}: {e}", crate::runtime::INSTALLER_URL), true);
+                        }
+                    }
+                    if pill_button(ui, "Retry").clicked() {
+                        self.core.retry();
+                    }
                 });
             }
             other => {
@@ -720,6 +737,18 @@ mod tests {
         fn linked(&self, i: u32) -> Option<u32> {
             self.app.model.controller(i).and_then(|c| c.joy_con.as_ref()).and_then(|j| j.partner)
         }
+    }
+
+    #[test]
+    fn missing_runtime_offers_install_and_retry() {
+        let mut w = Win::new("ds4zima-needs-runtime");
+        w.app.model.set_state(ConnState::NeedsRuntime);
+        w.frame(vec![]);
+        w.frame(vec![]);
+        for text in ["Needs .NET 10 Desktop Runtime", "Runtime needed", "Install", "Retry"] {
+            assert_eq!(w.count(text), 1, "{text}");
+        }
+        w.fits();
     }
 
     #[test]

@@ -12,7 +12,6 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,19 +21,6 @@ namespace DS4WinWPF.DS4Forms
 {
     public partial class WelcomeDialog : Window
     {
-        private const string HidHideInstallerFileName =
-            "HidHide_1.5.230_x64.exe";
-        private const string HidHideInstallerSha256 =
-            "F4BBBCB82E6258641B887C74BC81C4C5F66E4AA811808DFC304347687B7605F6";
-        private const string FakerInputX64FileName =
-            "FakerInput_0.1.0_x64.msi";
-        private const string FakerInputX64Sha256 =
-            "30CF218B624740A91BE4FCCA3ADFB4550BA8CC8F31AC9625FE39D238E64D13EA";
-        private const string FakerInputX86FileName =
-            "FakerInput_0.1.0_x86.msi";
-        private const string FakerInputX86Sha256 =
-            "0C0A01EEF8C57C9B3DB917131995A10ADB3599CC643D2F27AD28D9511B96DEC1";
-
         private bool actionRunning;
         private bool optionalInstallRunning;
         private string setupLogPath;
@@ -68,10 +54,10 @@ namespace DS4WinWPF.DS4Forms
             await RunSetupActionAsync(() => Task.Run(ViiperSetupManager.StartFromComponents));
 
         private async void HidHideInstall_Click(object sender, RoutedEventArgs e) =>
-            await RunSetupActionAsync(() => RunBundledInstallerAsync(hidHide: true));
+            await RunSetupActionAsync(() => RunDriverInstallerAsync(hidHide: true));
 
         private async void FakerInputInstallBtn_Click(object sender, RoutedEventArgs e) =>
-            await RunSetupActionAsync(() => RunBundledInstallerAsync(hidHide: false));
+            await RunSetupActionAsync(() => RunDriverInstallerAsync(hidHide: false));
 
         private async Task RunSetupActionAsync(Func<Task> action = null)
         {
@@ -151,7 +137,7 @@ namespace DS4WinWPF.DS4Forms
             installButton.Visibility = installed == false && compatible ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private async Task RunBundledInstallerAsync(bool hidHide)
+        private async Task RunDriverInstallerAsync(bool hidHide)
         {
             optionalInstallRunning = true;
             componentsBtn.IsEnabled = closeBtn.IsEnabled = false;
@@ -184,21 +170,19 @@ namespace DS4WinWPF.DS4Forms
         {
             bool x64 = Environment.Is64BitOperatingSystem;
             string component = hidHide ? "HidHide" : "FakerInput";
-            string name = hidHide ? HidHideInstallerFileName : x64 ? FakerInputX64FileName : FakerInputX86FileName;
-            string digest = hidHide ? HidHideInstallerSha256 : x64 ? FakerInputX64Sha256 : FakerInputX86Sha256;
-            string target = Path.Combine(ApplicationPaths.PackageRoot, "extras", name);
+            DriverInstallerPayload payload = hidHide ? DriverInstallerPayloads.HidHide :
+                x64 ? DriverInstallerPayloads.FakerInputX64 : DriverInstallerPayloads.FakerInputX86;
             if (DS4Windows.PortableLabContext.IsActive)
                 throw new InvalidOperationException("Optional driver setup is unavailable in the portable lab.");
             if (hidHide ? DS4Windows.Global.IsHidHideInstalled() : DS4Windows.Global.IsFakerInputInstalled())
                 return false;
 
-            progress?.Invoke(global::DS4Windows.UiText.Format("Verifying bundled {0}…", component));
-            // Hold a handle that denies writes and replacement through launch.
-            using FileStream stream = new FileStream(target, FileMode.Open, FileAccess.Read,
-                FileShare.Read, bufferSize: 81920, useAsync: true);
-            byte[] hash = await SHA256.HashDataAsync(stream);
-            if (!string.Equals(Convert.ToHexString(hash), digest, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException(global::DS4Windows.UiText.Format("The bundled {0} installer failed verification.", component));
+            progress?.Invoke(global::DS4Windows.UiText.Format("Verifying {0}…", component));
+            // The lease denies writes and replacement through launch.
+            using DriverInstallerPayloads.Lease installer = await DriverInstallerPayloads.AcquireAsync(
+                payload, ApplicationPaths.PackageRoot,
+                () => progress?.Invoke(global::DS4Windows.UiText.Format("Downloading {0}…", component)));
+            string target = installer.Path;
 
             progress?.Invoke(global::DS4Windows.UiText.Format("Installing {0}…", component));
             var start = new ProcessStartInfo { UseShellExecute = true, Verb = "runas" };

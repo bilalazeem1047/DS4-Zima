@@ -51,6 +51,11 @@ serves the pipe. The UI (`DS4Zima.exe`) starts the core if the pipe is absent,
 and the core exits 5 s after the last client disconnects only if launched with
 `--exit-with-ui`.
 
+Before starting a framework-dependent core (no `coreclr.dll` beside it), the UI
+checks for the x64 .NET 10 Desktop Runtime. When it is missing the UI does not
+launch the core; it offers Microsoft's installer download and Retry. This needs
+no protocol message.
+
 ## v1.1: Joy-Con link / unlink
 
 Controller gains an optional `joyCon` object (present for original Joy-Cons

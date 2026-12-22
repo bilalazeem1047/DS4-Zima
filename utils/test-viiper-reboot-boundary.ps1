@@ -494,6 +494,9 @@ finally {
             throw "Wrong restore package"
         }
     }
+    function Get-PinnedUsbipInstaller([string]$destination) {
+        Assert-FileSha256 $destination $script:UsbipInstallerSha256
+    }
     function Start-Process($FilePath, $ArgumentList, [switch]$PassThru, [switch]$Wait, $WindowStyle) {
         if ($FilePath -ne $script:BundledUsbipInstallerPath -or -not $Wait) { throw "Unexpected process" }
         $script:ComponentInstalls++

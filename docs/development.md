@@ -50,8 +50,9 @@ supported matching package for hardware testing.
 for one example.
 
 The application, tests, installer hosts and diagnostic tools target .NET 10.
-Published x64 packages include the runtime; users do not need to install a
-separate .NET Desktop Runtime. Startup logs and **Log > Copy Text** identify
+Release packages (self-contained) include the runtime; users of those do not
+need to install a separate .NET Desktop Runtime. A DS4 Zima publish does not:
+see [DS4 Zima publish](#ds4-zima-publish). Startup logs and **Log > Copy Text** identify
 the runtime actually in use.
 
 These reports describe DS4Windows compatibility. Windows 10 Home and Pro 22H2
@@ -63,6 +64,30 @@ for automated evidence, compatibility changes and the Windows 10/11 hardware
 acceptance checks. Runtime migrations need real USB/Bluetooth, game feedback and
 audio testing in addition to the automated suites. Do not infer lower latency
 from a newer runtime alone.
+
+## DS4 Zima publish
+
+DS4 Zima publishes the core framework-dependent, so it needs the x64 **.NET 10
+Desktop Runtime** (`Microsoft.WindowsDesktop.App` 10.x, any patch) on the PC.
+`DS4Zima.exe` checks for it before starting the core and offers Microsoft's
+installer when it is missing; it never installs it by itself.
+
+```powershell
+dotnet publish .\DS4Windows\DS4WinWPF.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained false -o .\out\core
+```
+
+The layout matches a self-contained publish (`DS4Windows.exe` beside a
+`Runtime` folder holding the application assemblies). Publishing over an older
+self-contained folder removes its `Runtime` folder first, so no stale runtime
+host is left behind. `--self-contained true` still produces a package that
+needs no installed runtime.
+
+The USB/IP, HidHide and FakerInput setup programs are not in this publish.
+Setup downloads the pinned official release asset when one is needed and runs
+it only if its SHA256 matches. `-p:BundleDriverInstallers=true` (implied by
+`-p:PublicReleasePackage=true`) packages them for offline use. The pins are in
+`DS4Windows/DriverInstallerPayloads.cs` and, for USB/IP,
+`extras/install-viiper-backend.ps1`.
 
 ## Publish and package
 

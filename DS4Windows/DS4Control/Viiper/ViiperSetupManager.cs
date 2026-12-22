@@ -207,10 +207,6 @@ namespace DS4Windows
         internal const string SupportedViiperSha256 =
             "87C21AB80547AF41EE2E12A862DC9FA69AA829B1DDCE1BA4FF8FC186AAB2001D";
         private const string BundledUsbipName = "USBip-0.9.8.1-x64.exe";
-        private const string BundledHidHideName =
-            "HidHide_1.5.230_x64.exe";
-        private const string BundledFakerInputName =
-            "FakerInput_0.1.0_x64.msi";
         private const string TerminateForeignViiperArgument =
             "--terminate-foreign-viiper";
         private const string RegisterViiperTaskArgument =
@@ -1521,9 +1517,6 @@ namespace DS4Windows
                 Path.Combine(stagedExtras, InstallerScriptName),
                 Path.Combine(stagedExtras, BundledViiperName),
                 Path.Combine(stagedExtras, BundledViiperHashName),
-                Path.Combine(stagedExtras, BundledUsbipName),
-                Path.Combine(stagedExtras, BundledHidHideName),
-                Path.Combine(stagedExtras, BundledFakerInputName),
             };
             string missingOfflineFile = Array.Find(requiredOfflineFiles,
                 path => !File.Exists(path));

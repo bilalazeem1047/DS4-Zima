@@ -297,6 +297,7 @@ if ([string]::IsNullOrWhiteSpace($DisplayVersion) -or
 if (-not $SkipApplicationPublish) {
     & dotnet publish (Join-Path $repoRoot "DS4Windows\DS4WinWPF.csproj") `
         -c Release -p:Platform=x64 -r win-x64 --self-contained true `
+        -p:PublicReleasePackage=true `
         -p:AssemblyVersion=$ProductVersion -p:FileVersion=$ProductVersion `
         -p:Version=$ProductVersion -p:InformationalVersion=$DisplayVersion `
         -o $publishPath

@@ -84,8 +84,12 @@ public static partial class ViiperSetupManager
             if (args[1] == "Restore")
             {
                 string source = Path.Combine(ApplicationPaths.PackageRoot, "extras", BundledUsbipName);
-                EnsurePathDoesNotTraverseReparsePoints(source, requireExisting: true);
-                File.Copy(source, Path.Combine(directory, BundledUsbipName));
+                // Without a packaged copy the script downloads the pinned one.
+                if (File.Exists(source))
+                {
+                    EnsurePathDoesNotTraverseReparsePoints(source, requireExisting: true);
+                    File.Copy(source, Path.Combine(directory, BundledUsbipName));
+                }
             }
 
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,

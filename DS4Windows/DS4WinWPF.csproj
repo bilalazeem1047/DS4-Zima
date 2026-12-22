@@ -18,6 +18,13 @@
 		     (language packs; GPL corresponding source). Builds and tests are
 		     unaffected. -->
 		<SatelliteResourceLanguages Condition="'$(_IsPublishing)' == 'true' and '$(PublicReleasePackage)' != 'true'">en</SatelliteResourceLanguages>
+		<!-- A plain publish leaves out the USB/IP, HidHide and FakerInput setup
+		     programs: setup downloads the pinned release asset when it needs one.
+		     Offline release packages (PublicReleasePackage) still carry them. -->
+		<BundleDriverInstallers Condition="'$(BundleDriverInstallers)' == ''">$(PublicReleasePackage)</BundleDriverInstallers>
+		<!-- Framework-dependent publishes (self-contained false) run on any
+		     installed .NET 10 Desktop Runtime, newest patch first. -->
+		<RollForward>Minor</RollForward>
 		<RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
 		<EnableNETAnalyzers>false</EnableNETAnalyzers>
 		<!-- DS4Windows is a latency-sensitive desktop/media client. Server GC
@@ -113,9 +120,25 @@
 		</ItemGroup>
 	</Target>
 
-	<!-- Bind the normal Windows apphost to the self-contained runtime directory. -->
-	<Target Name="OrganizeSelfContainedPublish" AfterTargets="ComputeFilesToPublish"
-		Condition="'$(SelfContained)' == 'true' and '$(RuntimeIdentifier)' != '' and '$(UseAppHost)' == 'true' and '$(PublishSingleFile)' != 'true'">
+	<!-- Republishing over an older folder: an app-local hostfxr.dll left from a
+	     self-contained publish would stop a framework-dependent apphost from
+	     finding the installed runtime, and unbundled setup programs would stay
+	     in extras. -->
+	<Target Name="RemoveStalePublishFiles" BeforeTargets="CopyFilesToPublishDirectory">
+		<RemoveDir Directories="$(PublishDir)Runtime"
+			Condition="'$(SelfContained)' != 'true' and Exists('$(PublishDir)Runtime\coreclr.dll')" />
+		<ItemGroup>
+			<_UnbundledDriverInstaller Include="$(PublishDir)extras\USBip-0.9.8.1-x64.exe;$(PublishDir)extras\HidHide_1.5.230_x64.exe;$(PublishDir)extras\FakerInput_0.1.0_x64.msi;$(PublishDir)extras\FakerInput_0.1.0_x86.msi"
+				Condition="'$(BundleDriverInstallers)' != 'true'" />
+		</ItemGroup>
+		<Delete Files="@(_UnbundledDriverInstaller)" />
+	</Target>
+
+	<!-- Keep the runtime files (self-contained) or the application assemblies
+	     (framework-dependent) under Runtime and bind the normal Windows apphost
+	     to that directory. -->
+	<Target Name="OrganizePackagedPublish" AfterTargets="ComputeFilesToPublish"
+		Condition="'$(RuntimeIdentifier)' != '' and '$(UseAppHost)' == 'true' and '$(PublishSingleFile)' != 'true'">
 		<PropertyGroup>
 			<_PackagedAppHost>$(IntermediateOutputPath)package-apphost\$(AssemblyName).exe</_PackagedAppHost>
 		</PropertyGroup>
@@ -294,7 +317,8 @@
 		<Content Include="..\extras\USBip-0.9.8.1-x64.exe">
 			<Link>extras\USBip-0.9.8.1-x64.exe</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(BundleDriverInstallers)' == 'true'">PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(BundleDriverInstallers)' != 'true'">Never</CopyToPublishDirectory>
 		</Content>
 		<Content Include="..\extras\USBip-0.9.8.1-LICENSE.txt">
 			<Link>extras\USBip-0.9.8.1-LICENSE.txt</Link>
@@ -304,7 +328,8 @@
 		<Content Include="..\extras\HidHide_1.5.230_x64.exe">
 			<Link>extras\HidHide_1.5.230_x64.exe</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(BundleDriverInstallers)' == 'true'">PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(BundleDriverInstallers)' != 'true'">Never</CopyToPublishDirectory>
 		</Content>
 		<Content Include="..\extras\HidHide-1.5.230-LICENSE.txt">
 			<Link>extras\HidHide-1.5.230-LICENSE.txt</Link>
@@ -314,12 +339,14 @@
 		<Content Include="..\extras\FakerInput_0.1.0_x64.msi">
 			<Link>extras\FakerInput_0.1.0_x64.msi</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(BundleDriverInstallers)' == 'true'">PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(BundleDriverInstallers)' != 'true'">Never</CopyToPublishDirectory>
 		</Content>
 		<Content Include="..\extras\FakerInput_0.1.0_x86.msi">
 			<Link>extras\FakerInput_0.1.0_x86.msi</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(BundleDriverInstallers)' == 'true'">PreserveNewest</CopyToPublishDirectory>
+			<CopyToPublishDirectory Condition="'$(BundleDriverInstallers)' != 'true'">Never</CopyToPublishDirectory>
 		</Content>
 		<Content Include="..\extras\FakerInput-0.1.0-LICENSE.txt">
 			<Link>extras\FakerInput-0.1.0-LICENSE.txt</Link>

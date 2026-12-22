@@ -26,6 +26,8 @@ pub enum ConnState {
     Failed(String),
     /// The pipe closed after being connected.
     Lost,
+    /// The core was not started: the .NET 10 Desktop Runtime is missing or too old.
+    NeedsRuntime,
 }
 
 pub enum CoreEvent {
@@ -252,9 +254,16 @@ fn manager(cmds: Receiver<Cmd>, tx: Sender<CoreEvent>, ctx: Context) {
         }
         let dir = core_dir(std::env::var("DS4ZIMA_CORE_DIR").ok(), std::env::current_exe().ok());
         let mut shutdown = false;
+        let mut needs_runtime = false;
         let res = connect_with_retry(
             winpipe::open,
-            || winpipe::launch(dir.as_deref()),
+            || {
+                if dir.as_deref().is_some_and(crate::runtime::missing) {
+                    needs_runtime = true;
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
+                winpipe::launch(dir.as_deref())
+            },
             |launched| {
                 if launched {
                     let _ = emit(&tx, &ctx, ConnState::Launching);
@@ -288,7 +297,8 @@ fn manager(cmds: Receiver<Cmd>, tx: Sender<CoreEvent>, ctx: Context) {
                 }
             }
             Err(msg) => {
-                if !emit(&tx, &ctx, ConnState::Failed(msg)) {
+                let state = if needs_runtime { ConnState::NeedsRuntime } else { ConnState::Failed(msg) };
+                if !emit(&tx, &ctx, state) {
                     return;
                 }
             }
