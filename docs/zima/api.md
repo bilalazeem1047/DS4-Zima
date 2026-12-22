@@ -92,3 +92,16 @@ Event `joyconGesture` `{"t":"joyconGesture","kind":"linked"|"unlinked","indices"
 when a pair changes because of a button gesture on the controllers (see
 core: press L on a left and R on a right Joy-Con within 0.5 s to link;
 hold SL+SR on one half for 2 s to unlink it), so the UI can toast it.
+
+### Sideways (Horizontal) standalone Joy-Con mapping
+
+A standalone Joy-Con with `hold` = `Horizontal` maps by physical position as
+the player holds it sideways (rail facing away, SL/SR on top):
+- The four face buttons (A/B/X/Y on a right Joy-Con, the four arrow buttons
+  on a left one) map by where they sit: top = Triangle, right = Circle,
+  bottom = Cross, left = Square.
+- The stick is rotated 90 degrees so pushing it away from the player is up
+  and to the player's right is right.
+- SL = L1, SR = R1. A single Joy-Con has no d-pad, so no d-pad output.
+- Motion is rotated the same way (already implemented in
+  LegacyJoyConProfileProjection).
