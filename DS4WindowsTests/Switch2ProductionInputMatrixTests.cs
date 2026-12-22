@@ -65,10 +65,15 @@ public sealed class Switch2ProductionInputMatrixTests
         bool left = source == 5;
         foreach (var button in Standard)
         {
+            // Sideways face buttons are positional (docs/zima/api.md). Raw bits:
+            // left arrows Down=16, Up=17, Right=18, Left=19; right Y=0, X=1,
+            // B=2, A=3.
             int bit = button.Name switch
             {
-                "West" => left ? 16 : 0, "North" => left ? 17 : 1,
-                "South" => left ? 18 : 2, "East" => left ? 19 : 3,
+                "West" => left ? 17 : 2,   // Up / B
+                "North" => left ? 18 : 0,  // Right / Y
+                "South" => left ? 19 : 3,  // Left / A
+                "East" => left ? 16 : 1,   // Down / X
                 "L" => left ? 21 : 5, "R" => left ? 20 : 4,
                 "Plus" => left ? 8 : 9, "Left click" => left ? 11 : 10,
                 "Home" => left ? 13 : 12, _ => -1
