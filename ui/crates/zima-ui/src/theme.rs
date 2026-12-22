@@ -52,5 +52,9 @@ pub const GREY_BODY: u8 = 220;
 pub const GREY_SECOND: u8 = 175;
 pub const GREY_FAINT: u8 = 130;
 
+/// Joy-Con shells that report no colour of their own.
+pub const NEON_BLUE: Color32 = Color32::from_rgb(10, 185, 230);
+pub const NEON_RED: Color32 = Color32::from_rgb(255, 60, 40);
+
 /// How dark the dimming behind a modal card gets (black, this much alpha).
 pub const SCRIM_ALPHA: f32 = 150.0;

@@ -1,6 +1,7 @@
 //! An in-process fake core: three controllers, animated input, profiles,
 //! slots, a log and settings, so the UI works without Windows.
 use crate::core::{Cmd, ConnState, CoreEvent};
+use crate::model::{link_joycons, unlink_joycons};
 use crate::protocol::*;
 use eframe::egui::Context;
 use serde_json::{json, Map, Value};
@@ -21,6 +22,8 @@ pub struct MockCore {
     since_log: f32,
     since_drain: f32,
     log_n: u32,
+    /// Seconds until the next fake button gesture (`DS4ZIMA_MOCK_GESTURE=secs`), if asked for.
+    gesture_in: Option<f32>,
 }
 
 fn xml_for(name: &str) -> String {
@@ -42,26 +45,40 @@ fn controller(index: u32, name: &str, kind: Kind, conn: Conn, battery: u8, charg
         exclusive: true,
         color: None,
         paired_with: None,
+        joy_con: None,
     }
+}
+
+fn joycon(c: &mut Controller, side: Side, partner: Option<u32>, owner: bool, hold: Hold) {
+    c.paired_with = partner;
+    c.joy_con = Some(JoyCon { side, linked: partner.is_some(), partner, owner, can_link: false, hold, generation: Generation::Original });
 }
 
 impl MockCore {
     pub fn new() -> MockCore {
         let mut l = controller(1, "Joy-Con (L)", Kind::JoyConL, Conn::BT, 74, false, Some(2), OutputType::X360);
         let mut r = controller(2, "Joy-Con (R)", Kind::JoyConR, Conn::BT, 58, false, None, OutputType::None);
-        l.paired_with = Some(2);
-        r.paired_with = Some(1);
+        joycon(&mut l, Side::L, Some(2), true, Hold::Vertical);
+        joycon(&mut r, Side::R, Some(1), false, Hold::Vertical);
         l.color = Some("#0AB9E6".into());
         r.color = Some("#FF3C28".into());
         let mut nyx = controller(3, "Nyx Joy-Con", Kind::GenericHid, Conn::BT, 91, false, Some(3), OutputType::DS4);
         nyx.profile = "Platformer".into();
         let mut ds4 = controller(0, "DualShock 4 v2", Kind::DS4, Conn::USB, 100, true, Some(1), OutputType::X360);
         ds4.color = Some("#1E3CFF".into());
-        let controllers = vec![ds4, l, r, nyx];
+        // two standalone Joy-Cons, to try linking with
+        let mut sl = controller(4, "Joy-Con (L)", Kind::JoyConL, Conn::BT, 66, false, Some(4), OutputType::X360);
+        let mut sr = controller(5, "Joy-Con (R)", Kind::JoyConR, Conn::BT, 43, false, Some(5), OutputType::X360);
+        joycon(&mut sl, Side::L, None, false, Hold::Vertical);
+        joycon(&mut sr, Side::R, None, false, Hold::Horizontal);
+        let mut controllers = vec![ds4, l, r, nyx, sl, sr];
+        crate::model::refresh_can_link(&mut controllers);
         let mut slots: Vec<Slot> = (1..=8).map(|s| Slot { slot: s, ty: OutputType::Empty, permanent: false, input_index: None }).collect();
         slots[0] = Slot { slot: 1, ty: OutputType::X360, permanent: false, input_index: Some(0) };
         slots[1] = Slot { slot: 2, ty: OutputType::X360, permanent: true, input_index: Some(1) };
         slots[2] = Slot { slot: 3, ty: OutputType::DS4, permanent: false, input_index: Some(3) };
+        slots[3] = Slot { slot: 4, ty: OutputType::X360, permanent: false, input_index: Some(4) };
+        slots[4] = Slot { slot: 5, ty: OutputType::X360, permanent: false, input_index: Some(5) };
         let profiles = ["Default", "Xbox", "Platformer", "Racing"].iter().map(|n| (n.to_string(), xml_for(n))).collect();
         let mut settings = Settings::new();
         settings.insert("startMinimized".into(), json!(false));
@@ -73,6 +90,7 @@ impl MockCore {
         settings.insert("lightbarBrightness".into(), json!(80));
         settings.insert("profilesPath".into(), json!("%APPDATA%\\DS4Windows\\Profiles"));
         settings.insert("language".into(), json!("en"));
+        settings.insert("joyConPairing".into(), json!("auto"));
         let log = vec![
             line("info", "Core started (mock)"),
             line("info", "DualShock 4 v2 connected over USB"),
@@ -93,6 +111,7 @@ impl MockCore {
             since_log: 0.0,
             since_drain: 0.0,
             log_n: 0,
+            gesture_in: std::env::var("DS4ZIMA_MOCK_GESTURE").ok().and_then(|s| s.parse().ok()),
         }
     }
 
@@ -119,7 +138,67 @@ impl MockCore {
     }
 
     fn err(id: u32, code: &str, msg: &str) -> Event {
-        Event::Err { id, code: code.into(), msg: msg.into() }
+        Event::Err { id, code: code.into(), msg: msg.into(), candidates: vec![] }
+    }
+
+    /// The events after the controller list or the slots changed.
+    fn changed(&self) -> Vec<Event> {
+        vec![Event::Controllers { controllers: self.controllers.clone() }, Event::Slots { slots: self.slots.clone() }]
+    }
+
+    fn name_of(&self, i: u32) -> String {
+        self.controllers.iter().find(|c| c.index == i).map(|c| c.name.clone()).unwrap_or_default()
+    }
+
+    /// Joins two Joy-Cons (the pair's virtual pad stays with `index`).
+    fn do_link(&mut self, index: u32, partner: u32) -> Result<(), String> {
+        link_joycons(&mut self.controllers, index, partner)?;
+        for s in self.slots.iter_mut().filter(|s| s.input_index == Some(partner)) {
+            s.input_index = None;
+            if !s.permanent {
+                s.ty = OutputType::Empty;
+            }
+        }
+        Ok(())
+    }
+
+    /// Splits a pair; the freed half gets the first free slot.
+    fn do_unlink(&mut self, index: u32) -> Result<(u32, u32), String> {
+        let (owner, freed) = unlink_joycons(&mut self.controllers, index)?;
+        let ty = self.controllers.iter().find(|c| c.index == owner).map(|c| c.output_type).unwrap_or(OutputType::X360);
+        let slot = self.slots.iter_mut().find(|s| s.ty == OutputType::Empty && s.input_index.is_none());
+        let n = slot.map(|s| {
+            s.ty = ty;
+            s.input_index = Some(freed);
+            s.slot
+        });
+        if let Some(c) = self.controllers.iter_mut().find(|c| c.index == freed) {
+            c.output_slot = n;
+        }
+        Ok((owner, freed))
+    }
+
+    /// A button gesture on the controllers (`kind` is "linked" or "unlinked"): links the
+    /// first two standalone halves, or splits the first pair.
+    pub fn gesture(&mut self) -> Vec<Event> {
+        let pair = self.controllers.iter().find(|c| c.joy_con.as_ref().is_some_and(|j| j.linked && j.owner)).map(|c| c.index);
+        let (kind, idx) = match pair {
+            Some(i) => match self.do_unlink(i) {
+                Ok((a, b)) => (GestureKind::Unlinked, vec![a, b]),
+                Err(_) => return vec![],
+            },
+            None => {
+                let l = self.controllers.iter().find(|c| c.joy_con.as_ref().is_some_and(|j| !j.linked && j.side == Side::L)).map(|c| c.index);
+                let r = self.controllers.iter().find(|c| c.joy_con.as_ref().is_some_and(|j| !j.linked && j.side == Side::R)).map(|c| c.index);
+                match (l, r) {
+                    (Some(l), Some(r)) if self.do_link(l, r).is_ok() => (GestureKind::Linked, vec![l, r]),
+                    _ => return vec![],
+                }
+            }
+        };
+        let mut out = self.changed();
+        out.push(Event::JoyconGesture { kind, indices: idx });
+        out
     }
 
     fn push_log(&mut self, level: &str, msg: &str) -> Event {
@@ -284,6 +363,65 @@ impl MockCore {
                     out.push(Self::err(id, "nocontroller", "no such controller"));
                 }
             }
+            Req::JoyconLink { index, partner } => {
+                let mine = self.controllers.iter().find(|c| c.index == *index).and_then(|c| c.joy_con.as_ref()).cloned();
+                let Some(mine) = mine else {
+                    out.push(Self::err(id, "nocontroller", "That is not a Joy-Con."));
+                    return out;
+                };
+                let partner = match partner {
+                    Some(p) => *p,
+                    None => {
+                        let cands: Vec<u32> = if mine.linked {
+                            vec![]
+                        } else {
+                            self.controllers
+                                .iter()
+                                .filter(|c| c.joy_con.as_ref().is_some_and(|j| !j.linked && j.side == mine.side.other()))
+                                .map(|c| c.index)
+                                .collect()
+                        };
+                        match cands.as_slice() {
+                            [one] => *one,
+                            [] => {
+                                out.push(Self::err(id, "nopartner", "There is no other Joy-Con to link to."));
+                                return out;
+                            }
+                            _ => {
+                                out.push(Event::Err { id, code: "ambiguous".into(), msg: "More than one Joy-Con could be the partner.".into(), candidates: cands });
+                                return out;
+                            }
+                        }
+                    }
+                };
+                match self.do_link(*index, partner) {
+                    Ok(()) => {
+                        out.push(Self::ok(id, json!({})));
+                        let msg = format!("{} and {} linked", self.name_of(*index), self.name_of(partner));
+                        out.push(self.push_log("info", &msg));
+                        out.extend(self.changed());
+                    }
+                    Err(m) => out.push(Self::err(id, "invalid", &m)),
+                }
+            }
+            Req::JoyconUnlink { index } => match self.do_unlink(*index) {
+                Ok(_) => {
+                    out.push(Self::ok(id, json!({})));
+                    out.push(self.push_log("info", "Joy-Cons unlinked"));
+                    out.extend(self.changed());
+                }
+                Err(m) => out.push(Self::err(id, "invalid", &m)),
+            },
+            Req::JoyconSetHold { index, hold } => {
+                match self.controllers.iter_mut().find(|c| c.index == *index).and_then(|c| c.joy_con.as_mut()) {
+                    Some(j) => {
+                        j.hold = *hold;
+                        out.push(Self::ok(id, json!({})));
+                        out.push(Event::Controllers { controllers: self.controllers.clone() });
+                    }
+                    None => out.push(Self::err(id, "nocontroller", "That is not a Joy-Con.")),
+                }
+            }
             Req::LogExport { path } => {
                 let text: String = self.log.iter().map(|l| format!("{} {:?} {}\n", l.time, l.level, l.msg)).collect();
                 match std::fs::write(path, text) {
@@ -323,6 +461,13 @@ impl MockCore {
                 c.battery -= 1;
             }
             out.push(Event::Controllers { controllers: self.controllers.clone() });
+        }
+        if let Some(left) = self.gesture_in.as_mut() {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.gesture_in = Some(12.0);
+                out.extend(self.gesture());
+            }
         }
         if self.since_log >= 6.0 {
             self.since_log = 0.0;
@@ -459,7 +604,7 @@ mod tests {
         assert!(is_ok(&ev[0], 1));
         match &ev[1] {
             Event::Snapshot { controllers, slots, profiles, settings, running } => {
-                assert_eq!(controllers.len(), 4); // DS4 + two Joy-Con halves + Nyx
+                assert_eq!(controllers.len(), 6); // DS4, a linked pair, Nyx, two standalone Joy-Cons
                 assert_eq!(slots.len(), 8);
                 assert!(profiles.contains(&"Default".to_string()));
                 assert!(!settings.is_empty());
@@ -536,7 +681,7 @@ mod tests {
         let mut m = MockCore::new();
         assert!(!m.tick(1.0).iter().any(|e| matches!(e, Event::Link { .. })));
         let links = m.tick(1.1).into_iter().filter(|e| matches!(e, Event::Link { .. })).count();
-        assert_eq!(links, 4);
+        assert_eq!(links, 6);
     }
 
     #[test]
@@ -544,7 +689,7 @@ mod tests {
         let mut m = MockCore::new();
         let ev = m.handle(1, &Req::ControllerDisconnect { index: 3 });
         assert!(is_ok(&ev[0], 1));
-        assert_eq!(m.controllers.len(), 3);
+        assert_eq!(m.controllers.len(), 5);
         assert!(is_err(&m.handle(2, &Req::ControllerDisconnect { index: 3 })[0], 2));
     }
 
@@ -571,5 +716,55 @@ mod tests {
         let b = fake_input(0, 1.0);
         assert_ne!((a.lx, a.ly), (b.lx, b.ly));
         assert!(a.buttons != 0);
+    }
+
+    fn joy(m: &MockCore, i: u32) -> JoyCon {
+        m.controllers.iter().find(|c| c.index == i).and_then(|c| c.joy_con.clone()).unwrap()
+    }
+
+    #[test]
+    fn unlink_then_undo_restores_the_pair_and_its_owner() {
+        let mut m = MockCore::new();
+        let ev = m.handle(1, &Req::JoyconUnlink { index: 2 });
+        assert!(is_ok(&ev[0], 1));
+        assert!(ev.iter().any(|e| matches!(e, Event::Controllers { .. })));
+        assert!(!joy(&m, 1).linked && !joy(&m, 2).linked && joy(&m, 1).can_link);
+        // the freed half gets a pad of its own
+        assert!(m.slots.iter().any(|s| s.input_index == Some(2)));
+        assert!(is_err(&m.handle(2, &Req::JoyconUnlink { index: 2 })[0], 2));
+        assert!(is_ok(&m.handle(3, &Req::JoyconLink { index: 1, partner: Some(2) })[0], 3));
+        assert!(joy(&m, 1).owner && !joy(&m, 2).owner);
+        assert_eq!(joy(&m, 2).partner, Some(1));
+        assert!(m.slots.iter().all(|s| s.input_index != Some(2)));
+    }
+
+    #[test]
+    fn link_without_a_partner_is_direct_or_ambiguous() {
+        let mut m = MockCore::new();
+        assert!(is_ok(&m.handle(1, &Req::JoyconLink { index: 4, partner: None })[0], 1));
+        assert_eq!(joy(&m, 4).partner, Some(5));
+        let mut m = MockCore::new();
+        m.handle(1, &Req::JoyconUnlink { index: 1 });
+        match &m.handle(2, &Req::JoyconLink { index: 4, partner: None })[0] {
+            Event::Err { code, candidates, .. } => {
+                assert_eq!(code, "ambiguous");
+                assert_eq!(candidates, &vec![2, 5]);
+            }
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn hold_identify_and_gesture() {
+        let mut m = MockCore::new();
+        assert!(is_ok(&m.handle(1, &Req::JoyconSetHold { index: 4, hold: Hold::Horizontal })[0], 1));
+        assert_eq!(joy(&m, 4).hold, Hold::Horizontal);
+        assert!(is_err(&m.handle(2, &Req::JoyconSetHold { index: 0, hold: Hold::Vertical })[0], 2));
+        assert!(is_ok(&m.handle(3, &Req::ControllerIdentify { index: 4 })[0], 3));
+        let ev = m.gesture();
+        assert_eq!(ev.last(), Some(&Event::JoyconGesture { kind: GestureKind::Unlinked, indices: vec![1, 2] }));
+        let ev = m.gesture();
+        assert!(matches!(ev.last(), Some(Event::JoyconGesture { kind: GestureKind::Linked, .. })));
+        assert!(is_ok(&m.handle(4, &Req::SettingsSet { key: "joyConPairing".into(), value: json!("manual") })[0], 4));
     }
 }

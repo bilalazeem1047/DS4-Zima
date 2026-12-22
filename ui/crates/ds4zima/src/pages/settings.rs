@@ -5,6 +5,8 @@ use eframe::egui::{Align, Color32, DragValue, Layout, RichText, ScrollArea, Ui};
 use serde_json::{json, Value};
 use zima_ui::{accent, theme::*, *};
 
+const PAIRING: &str = "joyConPairing";
+
 fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
@@ -20,8 +22,9 @@ impl App {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             self.appearance(ui);
             if !self.model.settings.is_empty() {
+                self.joycons(ui);
                 section_title(ui, "Controller service");
-                let keys: Vec<String> = self.model.settings.keys().cloned().collect();
+                let keys: Vec<String> = self.model.settings.keys().filter(|k| *k != PAIRING).cloned().collect();
                 card(ui, |ui| {
                     for (n, key) in keys.iter().enumerate() {
                         if n > 0 {
@@ -85,6 +88,29 @@ impl App {
                 self.send(Req::SettingsSet { key: key.to_owned(), value: v });
             }
         }
+    }
+
+    fn joycons(&mut self, ui: &mut Ui) {
+        section_title(ui, "Joy-Cons");
+        card(ui, |ui| {
+            ui.label(RichText::new("Pairing").size(TEXT_LABEL).color(text_body()));
+            ui.add_space(4.0);
+            let manual = self.model.settings.get(PAIRING).and_then(Value::as_str) == Some("manual");
+            ui.label(caption(if manual {
+                "Each Joy-Con stays on its own until you press Link."
+            } else {
+                "A left and a right Joy-Con join into one controller by themselves."
+            }));
+            ui.add_space(12.0);
+            if let Some(i) = segmented(ui, &["Pair automatically", "Only when I link them"], usize::from(manual), None) {
+                self.set_joycon_pairing(if i == 1 { "manual" } else { "auto" });
+            }
+        });
+    }
+
+    pub(crate) fn set_joycon_pairing(&mut self, mode: &str) {
+        self.model.settings.insert(PAIRING.to_owned(), json!(mode));
+        self.send(Req::SettingsSet { key: PAIRING.to_owned(), value: json!(mode) });
     }
 
     fn appearance(&mut self, ui: &mut Ui) {

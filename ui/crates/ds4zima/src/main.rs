@@ -3,6 +3,7 @@
 mod app;
 mod controls;
 mod core;
+mod joycon;
 mod mock;
 mod mock_profiles;
 mod model;

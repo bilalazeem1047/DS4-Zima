@@ -98,6 +98,56 @@ impl OutputType {
     }
 }
 
+/// Which half of a Joy-Con pair a controller is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    L,
+    R,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::L => Side::R,
+            Side::R => Side::L,
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Side::L => "left",
+            Side::R => "right",
+        }
+    }
+}
+
+/// How a standalone Joy-Con is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hold {
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Generation {
+    Original,
+    JoyCon2,
+    #[serde(other)]
+    Other,
+}
+
+/// The v1.1 `joyCon` object (present for original Joy-Cons and Joy-Con 2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoyCon {
+    pub side: Side,
+    pub linked: bool,
+    pub partner: Option<u32>,
+    pub owner: bool,
+    pub can_link: bool,
+    pub hold: Hold,
+    pub generation: Generation,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Controller {
@@ -114,6 +164,8 @@ pub struct Controller {
     pub exclusive: bool,
     pub color: Option<String>,
     pub paired_with: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joy_con: Option<JoyCon>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -187,6 +239,9 @@ pub enum Event {
         id: u32,
         code: String,
         msg: String,
+        /// Only for `ambiguous`: the Joy-Cons that could be the partner.
+        #[serde(default)]
+        candidates: Vec<u32>,
     },
     Busy,
     Snapshot {
@@ -216,8 +271,21 @@ pub enum Event {
         latency_ms: f32,
         drops_last_hour: u32,
     },
+    /// A pair changed because of a button gesture on the controllers.
+    #[serde(rename = "joyconGesture")]
+    JoyconGesture {
+        kind: GestureKind,
+        indices: Vec<u32>,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GestureKind {
+    Linked,
+    Unlinked,
 }
 
 impl Event {
@@ -271,6 +339,16 @@ pub enum Req {
     ControllerDisconnect { index: u32 },
     #[serde(rename = "controller.identify")]
     ControllerIdentify { index: u32 },
+    #[serde(rename = "joycon.link")]
+    JoyconLink {
+        index: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        partner: Option<u32>,
+    },
+    #[serde(rename = "joycon.unlink")]
+    JoyconUnlink { index: u32 },
+    #[serde(rename = "joycon.setHold")]
+    JoyconSetHold { index: u32, hold: Hold },
     #[serde(rename = "log.export")]
     LogExport { path: String },
     #[serde(rename = "ping")]
@@ -366,7 +444,7 @@ mod tests {
     #[test]
     fn parses_err_and_busy() {
         let e = Event::parse(r#"{"t":"err","id":4,"code":"unknown","msg":"nope"}"#).unwrap();
-        assert_eq!(e, Event::Err { id: 4, code: "unknown".into(), msg: "nope".into() });
+        assert_eq!(e, Event::Err { id: 4, code: "unknown".into(), msg: "nope".into(), candidates: vec![] });
         assert_eq!(Event::parse(r#"{"t":"busy"}"#).unwrap(), Event::Busy);
         assert_eq!(Event::parse(r#"{"t":"somethingnew","x":1}"#).unwrap(), Event::Unknown);
     }
@@ -441,6 +519,44 @@ mod tests {
         }
         let k = r#"{"t":"link","index":0,"latencyMs":7.5,"dropsLastHour":3}"#;
         assert_eq!(Event::parse(k).unwrap(), Event::Link { index: 0, latency_ms: 7.5, drops_last_hour: 3 });
+    }
+
+    const JOYCON: &str = r##"{"index":4,"mac":"x","name":"Joy-Con (L)","kind":"JoyConL","conn":"BT","battery":70,"charging":false,"profile":"Default","outputSlot":4,"outputType":"X360","exclusive":true,"color":null,"pairedWith":null,"joyCon":{"side":"L","linked":false,"partner":null,"owner":false,"canLink":true,"hold":"Horizontal","generation":"JoyCon2"}}"##;
+
+    #[test]
+    fn parses_joycon_object_and_old_controllers_without_it() {
+        let c: Controller = serde_json::from_str(JOYCON).unwrap();
+        let j = c.joy_con.clone().unwrap();
+        assert_eq!((j.side, j.linked, j.partner, j.can_link), (Side::L, false, None, true));
+        assert_eq!((j.hold, j.generation), (Hold::Horizontal, Generation::JoyCon2));
+        assert_eq!(serde_json::to_value(&c).unwrap()["joyCon"]["canLink"], json!(true));
+        let old: Controller = serde_json::from_str(CONTROLLER).unwrap();
+        assert!(old.joy_con.is_none());
+        assert!(serde_json::to_value(&old).unwrap().get("joyCon").is_none());
+    }
+
+    #[test]
+    fn joycon_requests_use_documented_names() {
+        assert_eq!(
+            req_json(1, Req::JoyconLink { index: 2, partner: Some(3) }),
+            json!({"t":"joycon.link","id":1,"index":2,"partner":3})
+        );
+        assert_eq!(req_json(2, Req::JoyconLink { index: 2, partner: None }), json!({"t":"joycon.link","id":2,"index":2}));
+        assert_eq!(req_json(3, Req::JoyconUnlink { index: 2 }), json!({"t":"joycon.unlink","id":3,"index":2}));
+        assert_eq!(
+            req_json(4, Req::JoyconSetHold { index: 2, hold: Hold::Horizontal }),
+            json!({"t":"joycon.setHold","id":4,"index":2,"hold":"Horizontal"})
+        );
+    }
+
+    #[test]
+    fn parses_gesture_and_ambiguous_error() {
+        let g = Event::parse(r#"{"t":"joyconGesture","kind":"unlinked","indices":[2,3]}"#).unwrap();
+        assert_eq!(g, Event::JoyconGesture { kind: GestureKind::Unlinked, indices: vec![2, 3] });
+        let g = Event::parse(r#"{"t":"joyconGesture","kind":"linked","indices":[4,5]}"#).unwrap();
+        assert!(matches!(g, Event::JoyconGesture { kind: GestureKind::Linked, .. }));
+        let e = Event::parse(r#"{"t":"err","id":9,"code":"ambiguous","msg":"two candidates","candidates":[3,5]}"#).unwrap();
+        assert_eq!(e, Event::Err { id: 9, code: "ambiguous".into(), msg: "two candidates".into(), candidates: vec![3, 5] });
     }
 
     #[test]

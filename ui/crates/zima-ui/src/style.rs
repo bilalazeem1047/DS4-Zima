@@ -364,6 +364,50 @@ pub fn pill_choice(ui: &mut Ui, text: &str, selected: bool) -> Response {
     pill(ui, text, fill, if selected { RAISED_HOT } else { white(BUTTON_HOT_ALPHA) }, fg)
 }
 
+/// A pill with a small drawn icon before its label. `primary` fills it with the accent.
+pub fn pill_icon(ui: &mut Ui, text: &str, primary: bool, icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32)) -> Response {
+    let a = accent_of(ui);
+    let (fill, hot, fg) = if primary {
+        (a.gamma_multiply(0.85), a, CHROME)
+    } else {
+        (white(BUTTON_ALPHA), white(BUTTON_HOT_ALPHA), text_body())
+    };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::new(TEXT_BODY, FontFamily::Proportional), fg);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 24.0 + 24.0, 32.0), Sense::click());
+    let fill = if resp.is_pointer_button_down_on() || resp.hovered() { hot } else { fill };
+    ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
+    icon(ui.painter(), egui::pos2(rect.left() + 22.0, rect.center().y), fg);
+    ui.painter().galley(egui::pos2(rect.left() + 36.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A row of exclusive choices drawn as pills, each with an optional small glyph
+/// (called with the painter, its centre, the colour and the choice number).
+/// Returns the choice that was clicked, if any.
+pub fn segmented(ui: &mut Ui, labels: &[&str], selected: usize, glyph: Option<&dyn Fn(&egui::Painter, egui::Pos2, Color32, usize)>) -> Option<usize> {
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (i, label) in labels.iter().enumerate() {
+            let on = i == selected;
+            let (fill, hot, fg) = if on { (RAISED_HOT, RAISED_HOT, grey(255)) } else { (white(BUTTON_ALPHA), white(BUTTON_HOT_ALPHA), text_body()) };
+            let galley = ui.painter().layout_no_wrap((*label).to_owned(), FontId::new(TEXT_BODY, FontFamily::Proportional), fg);
+            let lead = if glyph.is_some() { 20.0 } else { 0.0 };
+            let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 24.0 + lead, 32.0), Sense::click());
+            let fill = if resp.is_pointer_button_down_on() || resp.hovered() { hot } else { fill };
+            ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
+            if let Some(g) = glyph {
+                g(ui.painter(), egui::pos2(rect.left() + 18.0, rect.center().y), fg, i);
+            }
+            ui.painter().galley(egui::pos2(rect.left() + 12.0 + lead, rect.center().y - galley.size().y / 2.0), galley, fg);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                picked = Some(i);
+            }
+        }
+    });
+    picked
+}
+
 /// A round colour swatch; a ring marks the selected one.
 pub fn swatch(ui: &mut Ui, colour: Color32, selected: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
@@ -418,6 +462,38 @@ pub fn toast(ctx: &Context, id: &str, text: &str, is_error: bool) {
                     ui.label(RichText::new(text).size(TEXT_BODY).color(c));
                 });
         });
+}
+
+/// A toast with one action (such as Undo). Returns true when the action is clicked.
+pub fn toast_action(ctx: &Context, id: &str, text: &str, action: &str) -> bool {
+    let mut clicked = false;
+    egui::Area::new(Id::unique((id, "toast-action")))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-24.0, -24.0))
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(MENU)
+                .corner_radius(radius(R_MENU))
+                .stroke(edge())
+                .shadow(ui.visuals().popup_shadow)
+                .inner_margin(Margin::symmetric(16, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.label(RichText::new(text).size(TEXT_BODY).color(text_body()));
+                        let a = accent_of(ui);
+                        let font = FontId::new(TEXT_BODY, egui::FontFamily::Proportional);
+                        let galley = ui.painter().layout_no_wrap(action.to_owned(), font, a);
+                        let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 28.0), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(rect, rect.height() / 2.0, white(BUTTON_HOT_ALPHA));
+                        }
+                        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, a);
+                        clicked = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    });
+                });
+        });
+    clicked
 }
 
 /// Sidebar icons, drawn with lines so no icon font is needed.
